@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest'
-import { parseBody } from '../../src/main/sync/body'
-import { imapOptions } from '../../src/main/sync/client'
-import { uidSet } from '../../src/main/sync/fetch'
-import { decodeCharset, decodeTransfer, htmlToText, toSnippet } from '../../src/main/sync/text'
+import { parseBody } from '../../src/core/sync/body'
+import { imapOptions } from '../../src/core/sync/client'
+import { uidSet } from '../../src/core/sync/fetch'
+import { decodeCharset, decodeTransfer, htmlToText, toSnippet } from '../../src/core/sync/text'
 
 const PNG = 'iVBORw0KGgo='
 

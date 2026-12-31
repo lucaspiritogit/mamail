@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ImapFlow } from 'imapflow'
 import type { AddAccountInput, MailEvent, MessageSummary, MessageView } from '@shared/types'
-import type { SecretBox } from '../../src/main/credentials'
-import { MailEngine, type EngineOptions } from '../../src/main/engine'
-import { guardErrors, imapOptions, type ImapClientFactory } from '../../src/main/sync/client'
+import type { SecretBox } from '../../src/core/credentials'
+import { MailEngine, type EngineOptions } from '../../src/core/engine'
+import { guardErrors, imapOptions, type ImapClientFactory } from '../../src/core/sync/client'
 
 /** The only way to a plaintext connection. It exists in the tests, not in the app. */
 export const plaintextClient: ImapClientFactory = (login) =>

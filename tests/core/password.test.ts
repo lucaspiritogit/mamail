@@ -1,8 +1,8 @@
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { migrate } from '../../src/main/db/migrations'
-import type { MailEngine } from '../../src/main/engine'
+import { migrate } from '../../src/core/db/migrations'
+import type { MailEngine } from '../../src/core/engine'
 import { FakeImap } from './fake-imap'
 import { account, createEngine, fakeSecretBox, list, statusOf, subjects, tempDir, until, untilIdle } from './helpers'
 

@@ -1,5 +1,5 @@
 import { safeStorage } from 'electron'
-import type { SecretBox } from './credentials'
+import type { SecretBox } from '../core/credentials'
 
 export const electronSecretBox: SecretBox = {
   async isAvailable() {

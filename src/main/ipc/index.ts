@@ -1,8 +1,8 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import { IPC, type Result } from '@shared/types'
-import { CredentialError } from '../credentials'
-import type { MailEngine } from '../engine'
-import { UserError } from '../user-error'
+import { CredentialError } from '../../core/credentials'
+import type { MailEngine } from '../../core/engine'
+import { UserError } from '../../core/user-error'
 import {
   addAccountInput,
   email,
@@ -13,7 +13,7 @@ import {
   optionalId,
   signInAgainInput,
   updatePasswordInput
-} from './validate'
+} from '../../core/validate'
 
 export interface IpcDeps {
   engine: Pick<

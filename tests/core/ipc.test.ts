@@ -2,7 +2,7 @@ import type { IpcMainInvokeEvent } from 'electron'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { IPC, type Result } from '@shared/types'
 import { registerIpc, type IpcDeps } from '../../src/main/ipc'
-import { UserError } from '../../src/main/user-error'
+import { UserError } from '../../src/core/user-error'
 import { account } from './helpers'
 
 type Handler = (event: IpcMainInvokeEvent, argument: unknown) => Promise<Result<unknown>>

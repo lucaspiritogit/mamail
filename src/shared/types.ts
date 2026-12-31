@@ -160,14 +160,113 @@ export interface UpdatePasswordInput {
   password: string
 }
 
+export type MessageAction =
+  | { kind: 'mark-read' | 'mark-unread' | 'star' | 'unstar' | 'archive' | 'trash' }
+  /** Only to a folder of the same account. */
+  | { kind: 'move'; folderId: number }
+
+/** Mamail never deletes mail for good: 'trash' moves it to the trash folder. */
+export interface ApplyActionInput {
+  /** 1 to 200 messages, of any accounts. */
+  messageIds: number[]
+  action: MessageAction
+}
+
+export interface ActionResult {
+  /** For undoAction. Null when nothing was changed. */
+  activityId: number | null
+  changed: number
+  failed: { messageId: number; error: string }[]
+}
+
+export interface ActivityEntry {
+  id: number
+  at: number
+  /** Who did it: the user, or the agent connection or run named here. */
+  actor: { kind: 'user' } | { kind: 'agent'; label: string }
+  action: MessageAction['kind']
+  /** Name of the target folder for 'move'. */
+  target: string | null
+  count: number
+  /** Up to three subjects, to recognize the entry. */
+  subjects: string[]
+  canUndo: boolean
+  undone: boolean
+}
+
+export interface SearchInput {
+  /** Words in the subject, sender, preview, or the text of mail that was opened before. */
+  text: string
+  accountId?: number
+  limit: number
+  before?: MessageCursor
+}
+
+/** What an agent may do. 'organize' adds every MessageAction to reading. Nothing allows sending or deleting for good. */
+export type AgentAccess = 'read' | 'organize'
+
+/** An outside agent, such as Claude Code or Claude Desktop, that connects to Mamail over MCP. */
+export interface AgentConnection {
+  id: number
+  label: string
+  access: AgentAccess
+  createdAt: number
+  lastUsedAt: number | null
+}
+
+export interface CreateAgentConnectionInput {
+  label: string
+  access: AgentAccess
+}
+
+export interface NewAgentConnection {
+  connection: AgentConnection
+  /** Shown once and stored only as a hash. */
+  token: string
+  /** Address of the MCP endpoint, e.g. http://127.0.0.1:8425/mcp. */
+  url: string
+}
+
+/** The Claude Code installed next to Mamail. Its login is its own: Mamail never sees, asks for or stores it. */
+export interface AgentStatus {
+  installed: boolean
+  version: string | null
+  /** What to do before runs can work, in plain language. Null when nothing is known to be wrong. */
+  problem: string | null
+}
+
+export type AgentRunKind = 'briefing' | 'organize' | 'ask'
+
+export interface StartAgentRunInput {
+  kind: AgentRunKind
+  /** The question for 'ask'; optional extra wishes for the others. */
+  prompt: string
+}
+
+export interface AgentRun {
+  id: number
+  kind: AgentRunKind
+  prompt: string
+  status: 'running' | 'done' | 'failed' | 'cancelled'
+  startedAt: number
+  finishedAt: number | null
+  /** UNTRUSTED Markdown: written by a model that has read untrusted mail. Never render it as raw HTML or load images from it. */
+  text: string | null
+  error: string | null
+}
+
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string }
 
 export type MailEvent =
   | { type: 'accounts-changed' }
   | { type: 'folders-changed'; accountId: number }
   | { type: 'messages-changed'; accountId: number }
+  | { type: 'activity-changed' }
+  | { type: 'agent-changed' }
+  /** Only where the browser cannot come back to Mamail by itself (web client): show the code and the link. */
+  | { type: 'microsoft-code'; userCode: string; verificationUrl: string }
 
-/** Exposed to the renderer as window.mamail. Every call resolves; failures are Result errors. */
+/** Exposed to the renderer as window.mamail in the desktop app and over HTTP in the web client. Every call resolves; failures are Result errors. */
 export interface MamailApi {
   discoverSettings(email: string): Promise<Result<DiscoveredSettings>>
   /** Verifies the login before saving anything. */
@@ -190,26 +289,39 @@ export interface MamailApi {
   getMessage(messageId: number): Promise<Result<MessageDetail>>
   /** Omit accountId to sync every account. */
   syncNow(accountId?: number): Promise<Result<null>>
+  /** Changes mail on the server. Partial success is possible, see failed. */
+  applyAction(input: ApplyActionInput): Promise<Result<ActionResult>>
+  undoAction(activityId: number): Promise<Result<ActionResult>>
+  /** Newest first, at most 100. */
+  listActivity(): Promise<Result<ActivityEntry[]>>
+  /** Newest first, across all folders except trash and junk. */
+  searchMessages(input: SearchInput): Promise<Result<MessagePage>>
+  listAgentConnections(): Promise<Result<AgentConnection[]>>
+  createAgentConnection(input: CreateAgentConnectionInput): Promise<Result<NewAgentConnection>>
+  revokeAgentConnection(connectionId: number): Promise<Result<null>>
+  getAgentStatus(): Promise<Result<AgentStatus>>
+  /** One run at a time. Returns once it has started; follow it with 'agent-changed' and listAgentRuns. */
+  startAgentRun(input: StartAgentRunInput): Promise<Result<AgentRun>>
+  cancelAgentRun(runId: number): Promise<Result<null>>
+  /** Newest first, at most 50. */
+  listAgentRuns(): Promise<Result<AgentRun[]>>
   /** Opens http, https or mailto links in the system default app. */
   openExternal(url: string): Promise<Result<null>>
   /** Returns an unsubscribe function. */
   onEvent(listener: (event: MailEvent) => void): () => void
 }
 
-export const IPC = {
-  discoverSettings: 'mamail:discoverSettings',
-  addAccount: 'mamail:addAccount',
-  signInWithMicrosoft: 'mamail:signInWithMicrosoft',
-  confirmMicrosoftSignIn: 'mamail:confirmMicrosoftSignIn',
-  cancelMicrosoftSignIn: 'mamail:cancelMicrosoftSignIn',
-  signInAgain: 'mamail:signInAgain',
-  updatePassword: 'mamail:updatePassword',
-  removeAccount: 'mamail:removeAccount',
-  listAccounts: 'mamail:listAccounts',
-  listFolders: 'mamail:listFolders',
-  listMessages: 'mamail:listMessages',
-  getMessage: 'mamail:getMessage',
-  syncNow: 'mamail:syncNow',
-  openExternal: 'mamail:openExternal',
-  event: 'mamail:event'
-} as const
+/** Every method of MamailApi that takes at most one argument and returns a Result. */
+export type ApiMethod = Exclude<keyof MamailApi, 'onEvent'>
+
+/** The single list behind IPC channels (mamail:NAME) and HTTP routes (POST /api/NAME). */
+export const API_METHODS = [
+  'discoverSettings', 'addAccount', 'signInWithMicrosoft', 'confirmMicrosoftSignIn', 'cancelMicrosoftSignIn',
+  'signInAgain', 'updatePassword', 'removeAccount', 'listAccounts', 'listFolders', 'listMessages', 'getMessage',
+  'syncNow', 'applyAction', 'undoAction', 'listActivity', 'searchMessages', 'listAgentConnections',
+  'createAgentConnection', 'revokeAgentConnection', 'getAgentStatus', 'startAgentRun', 'cancelAgentRun',
+  'listAgentRuns', 'openExternal'
+] as const satisfies readonly ApiMethod[]
+
+export const ipcChannel = (method: ApiMethod): string => `mamail:${method}`
+export const IPC_EVENT = 'mamail:event'

@@ -111,6 +111,55 @@ const MIGRATIONS: string[] = [
   -- Tenant and object ID. Unlike the address they never change.
   ALTER TABLE accounts ADD COLUMN microsoft_id TEXT;
   CREATE UNIQUE INDEX accounts_microsoft_id ON accounts (microsoft_id) WHERE microsoft_id IS NOT NULL;
+  `,
+  // Version 3 is not released yet and may still change on the client-server branch.
+  `
+  CREATE TABLE activity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    -- NULL = the user, otherwise the name of the agent connection or run.
+    agent_label TEXT,
+    action TEXT NOT NULL,
+    target TEXT,
+    count INTEGER NOT NULL,
+    subjects_json TEXT NOT NULL,
+    -- What undoing needs. NULL when it cannot be undone.
+    undo_json TEXT,
+    undone_at INTEGER
+  );
+
+  CREATE TABLE agent_connections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL,
+    access TEXT NOT NULL,
+    token_hash BLOB NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER
+  );
+
+  CREATE TABLE agent_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    status TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    text TEXT,
+    error TEXT
+  );
+
+  -- Server mode only: the owner's login and browser sessions.
+  CREATE TABLE owner (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    password_hash TEXT NOT NULL,
+    changed_at INTEGER NOT NULL
+  );
+  CREATE TABLE sessions (
+    token_hash BLOB PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  ) WITHOUT ROWID;
   `
 ]
 

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { discoverSettings, type DiscoveryDeps } from '../../src/main/discovery'
+import { discoverSettings, type DiscoveryDeps } from '../../src/core/discovery'
 
 const config = (host: string, socket = 'SSL', authentication = 'password-cleartext'): string => `<?xml version="1.0"?>
 <clientConfig version="1.1"><emailProvider id="x">

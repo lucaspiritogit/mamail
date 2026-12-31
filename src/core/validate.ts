@@ -8,8 +8,8 @@ import type {
   SignInAgainInput,
   UpdatePasswordInput
 } from '@shared/types'
-import { normalizeHostname } from '../hostname'
-import { UserError } from '../user-error'
+import { normalizeHostname } from './hostname'
+import { UserError } from './user-error'
 
 const PROVIDERS: ProviderId[] = ['gmail', 'hostinger', 'titan', 'yahoo', 'icloud', 'outlook', 'generic']
 const MAX_PAGE = 500

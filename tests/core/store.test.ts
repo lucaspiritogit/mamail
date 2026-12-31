@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import type { MessageCursor, MessageView } from '@shared/types'
-import { MailStore, pageSql, type IncomingMessage } from '../../src/main/db/store'
+import { MailStore, pageSql, type IncomingMessage } from '../../src/core/db/store'
 import { tempDir } from './helpers'
 
 let dir: ReturnType<typeof tempDir>

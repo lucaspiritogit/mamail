@@ -1,8 +1,8 @@
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { MailEngine } from '../../src/main/engine'
-import { createImapClient } from '../../src/main/sync/client'
+import type { MailEngine } from '../../src/core/engine'
+import { createImapClient } from '../../src/core/sync/client'
 import { FakeImap, READ_ONLY_COMMANDS } from './fake-imap'
 import { account, createEngine, fakeSecretBox, list, resync, statusOf, subjects, tempDir, until, untilIdle } from './helpers'
 
