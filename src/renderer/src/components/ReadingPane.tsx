@@ -3,6 +3,7 @@ import type { Account, EmailAddress, MessageDetail } from '@shared/types'
 import type { DetailState } from '../api'
 import { cleanText, formatFullDate, formatSize, senderName } from '../lib/format'
 import { linkify, splitUrl } from '../lib/links'
+import { useAlwaysLoadImages } from '../lib/preferences'
 import { plainError } from '../lib/result'
 import { sanitizeEmailHtml } from '../lib/sanitize'
 import { EmailFrame } from './EmailFrame'
@@ -16,9 +17,10 @@ interface ReadingPaneProps {
   toolbar: ReactNode
   onShowShortcuts: () => void
   accounts: Map<number, Account>
+  isSpam: (message: MessageDetail) => boolean
 }
 
-export function ReadingPane({ detail, toolbar, accounts, onShowShortcuts }: ReadingPaneProps) {
+export function ReadingPane({ detail, toolbar, accounts, isSpam, onShowShortcuts }: ReadingPaneProps) {
   return (
     <main className="reading" aria-label="Message" tabIndex={-1}>
       {detail.status !== 'none' && toolbar}
@@ -47,14 +49,19 @@ export function ReadingPane({ detail, toolbar, accounts, onShowShortcuts }: Read
       )}
       {detail.status === 'ready' && (
         // The key gives every message fresh state, so image permission never carries over.
-        <Message key={detail.message.id} message={detail.message} account={accounts.get(detail.message.accountId)} />
+        <Message
+          key={detail.message.id} message={detail.message} account={accounts.get(detail.message.accountId)}
+          isSpam={isSpam(detail.message)}
+        />
       )}
     </main>
   )
 }
 
-function Message({ message, account }: { message: MessageDetail; account: Account | undefined }) {
-  const [allowRemote, setAllowRemote] = useState(false)
+function Message({ message, account, isSpam }: { message: MessageDetail; account: Account | undefined; isSpam: boolean }) {
+  const [allowedOnce, setAllowedOnce] = useState(false)
+  // In spam, a loaded image tells the sender that the address is real.
+  const allowRemote = (useAlwaysLoadImages() && !isSpam) || allowedOnce
   const [hoveredUrl, setHoveredUrl] = useState<string | null>(null)
   const html = message.html?.trim() ? message.html : null
   const email = useMemo(() => (html ? sanitizeEmailHtml(html, allowRemote) : null), [html, allowRemote])
@@ -95,7 +102,7 @@ function Message({ message, account }: { message: MessageDetail; account: Accoun
         <div className="notice" role="note">
           <span className="blocked-image" aria-hidden="true" />
           <span>Remote images are blocked. Loading them can tell the sender that you opened this message.</span>
-          <button type="button" className="button small" onClick={() => setAllowRemote(true)}>Load remote images</button>
+          <button type="button" className="button small" onClick={() => setAllowedOnce(true)}>Load remote images</button>
         </div>
       )}
 

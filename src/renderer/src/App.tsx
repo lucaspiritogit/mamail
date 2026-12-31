@@ -17,6 +17,7 @@ import { RemoveAccountDialog } from './components/RemoveAccountDialog'
 import { MailtoContext } from './components/SafeLink'
 import { SearchField } from './components/SearchField'
 import { SendingDialog } from './components/SendingDialog'
+import { SettingsDialog } from './components/SettingsDialog'
 import { ShortcutsDialog } from './components/ShortcutsDialog'
 import { Sidebar } from './components/Sidebar'
 import { SendingBar, UndoBar } from './components/UndoBar'
@@ -69,6 +70,7 @@ export function App() {
   const [actionError, setActionError] = useState<string | null>(null)
   const [moving, setMoving] = useState<MessageSummary[] | null>(null)
   const [showShortcuts, setShowShortcuts] = useState(false)
+  const [showSettings, setShowSettings] = useState(false)
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<Account | null>(null)
   const [reconnecting, setReconnecting] = useState<{ account: Account; toSend?: boolean } | null>(null)
@@ -479,6 +481,7 @@ export function App() {
           onAgent={showAgent}
           onClose={() => setMenuOpen(false)}
           onAddAccount={() => setAdding(true)}
+          onSettings={() => setShowSettings(true)}
           onReconnect={(account) => setReconnecting({ account })}
           onRemoveAccount={setRemoving}
         />
@@ -619,6 +622,8 @@ export function App() {
               <ReadingPane
                 detail={detail}
                 accounts={accountsById}
+                // A folder that is not known yet could be the spam folder.
+                isSpam={({ folderId }) => (foldersById.get(folderId)?.role ?? 'junk') === 'junk'}
                 onShowShortcuts={() => setShowShortcuts(true)}
                 toolbar={open && (
                   <div className="toolbar">
@@ -654,6 +659,7 @@ export function App() {
           ))}
         </div>
         {addDialog}
+        {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
         {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
         {moving && (
           <MoveDialog

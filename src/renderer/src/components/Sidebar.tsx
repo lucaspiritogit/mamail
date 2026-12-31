@@ -25,6 +25,7 @@ interface SidebarProps {
   /** Closes the sidebar where it covers the messages. */
   onClose: () => void
   onAddAccount: () => void
+  onSettings: () => void
   onReconnect: (account: Account) => void
   onRemoveAccount: (account: Account) => void
 }
@@ -32,7 +33,7 @@ interface SidebarProps {
 const ROLE_ORDER: FolderRole[] = ['inbox', 'drafts', 'sent', 'archive', 'all', 'junk', 'trash', 'other']
 
 export function Sidebar({
-  accounts, folders, view, drafts, isAgentOpen, isAgentRunning, now, onView, onDrafts, onAgent, onClose, onAddAccount,
+  accounts, folders, view, drafts, isAgentOpen, isAgentRunning, now, onView, onDrafts, onAgent, onClose, onAddAccount, onSettings,
   onReconnect, onSendingSettings, onRemoveAccount
 }: SidebarProps) {
   const inboxUnread = (accountId?: number): number =>
@@ -116,6 +117,10 @@ export function Sidebar({
           ))}
         </ul>
       </div>
+      <button type="button" className="nav-item add-account" onClick={onSettings}>
+        <Glyph>[=]</Glyph>
+        <span className="nav-label">Settings</span>
+      </button>
       <button type="button" className="nav-item add-account" onClick={onAddAccount}>
         <Glyph>[+]</Glyph>
         <span className="nav-label">Add account</span>

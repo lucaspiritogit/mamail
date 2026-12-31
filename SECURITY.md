@@ -13,7 +13,8 @@ Mamail is at an early stage. Only the latest version on `main` gets fixes.
 - A self-hosted server has one owner with a password, listens on loopback by default and refuses plain HTTP elsewhere.
 - Agents can only read and make changes that can be undone. They cannot send or permanently delete mail.
 - Mail servers are only contacted over TLS with verified certificates.
-- Email HTML is sanitized and shown in a sandboxed frame without scripts. Remote images are blocked by default.
+- Email HTML is sanitized and shown in a sandboxed frame without scripts. Remote images are blocked by default. A setting can
+  always load them, except in spam.
 
 ## What it does not protect
 

@@ -18,7 +18,7 @@ Use it as a desktop app that keeps everything on your computer, or host it yours
 - Gmail, Outlook.com, Hostinger, Titan, Yahoo, iCloud and other IMAP providers
 - Automatic server settings for many providers
 - Encrypted passwords and sign-in tokens
-- Remote images blocked until you allow them
+- Remote images blocked until you allow them, for one mail or always
 - Light and dark themes
 
 Not there yet: opening attachments, writing formatted (HTML) mail, drafts in the mail server's own Drafts folder, and an
@@ -83,7 +83,7 @@ Mamail tells you when you write from one.
 
 There is no telemetry. Mamail contacts your mail servers, Microsoft if you use its sign-in, the model provider of an
 agent if you use one, and, to find server settings, the domain of your address and Mozilla's settings database (which only receives the domain). Remote
-images load only when you ask for them. Downloaded mail is stored unencrypted in your user profile; see
+images load only when you ask for them or turn on **Always load images in mail** in the settings. Downloaded mail is stored unencrypted in your user profile; see
 [SECURITY.md](SECURITY.md).
 
 ## Contributing

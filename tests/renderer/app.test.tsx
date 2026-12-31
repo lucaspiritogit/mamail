@@ -9,6 +9,7 @@ import type {
 import { ApiContext } from '../../src/renderer/src/api'
 import { App } from '../../src/renderer/src/App'
 import { connectLinks } from '../../src/renderer/src/components/EmailFrame'
+import { setAlwaysLoadImages } from '../../src/renderer/src/lib/preferences'
 import { defaults } from './harness'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -93,6 +94,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount())
+  setAlwaysLoadImages(false)
   container.remove()
 })
 
@@ -119,6 +121,33 @@ describe('reading', () => {
       expect(frame().getAttribute('srcdoc')).toContain('img-src data:;')
       expect(button('Load remote images')).toBeDefined()
     }
+  })
+
+  it('always loads images once the setting is on, but never in spam', async () => {
+    const inbox = { id: 1, accountId: 1, path: 'INBOX', name: 'Inbox', role: 'inbox' as const, unread: 0 }
+    messages = [summary(3), { ...summary(2), folderId: 7 }]
+    await render(api({
+      listFolders: async () => ok([inbox, { ...inbox, id: 7, path: 'Spam', name: 'Spam', role: 'junk' as const }]),
+      getMessage: async (id) => ok({ ...detail(id), folderId: id === 2 ? 7 : 1 })
+    }))
+    await click(row(3), 90)
+    expect(frame().getAttribute('srcdoc')).not.toContain('t.test')
+    await click(button('Settings'))
+    const box = container.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!
+    expect(box.checked).toBe(false)
+    await click(box)
+    // The open message follows at once.
+    expect(frame().getAttribute('srcdoc')).toContain('https://t.test/3.gif')
+    expect(localStorage.getItem('mamail.always-load-images')).toBe('yes')
+    await click(row(2), 90)
+    expect(frame().getAttribute('srcdoc')).toContain('Body 2')
+    expect(frame().getAttribute('srcdoc')).not.toContain('t.test')
+    await click(button('Load remote images'))
+    expect(frame().getAttribute('srcdoc')).toContain('https://t.test/2.gif')
+    await click(row(3), 90)
+    await click(box)
+    expect(frame().getAttribute('srcdoc')).not.toContain('t.test')
+    expect(localStorage.getItem('mamail.always-load-images')).toBeNull()
   })
 
   it('never shows a late answer for a message that is no longer selected', async () => {
