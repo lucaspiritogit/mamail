@@ -4,6 +4,8 @@ import { createAdaptorServer } from '@hono/node-server'
 import type { createApp } from './app'
 
 const CLOSE_TIMEOUT = 2000
+/** Enough for a full attachment over a slow line. Only somebody who is logged in may send that much. */
+const REQUEST_TIMEOUT = 10 * 60_000
 
 export interface Listening {
   port: number
@@ -16,7 +18,7 @@ export async function listen(app: ReturnType<typeof createApp>, host: string, po
     fetch: app.fetch as Parameters<typeof createAdaptorServer>[0]['fetch'],
     // This module also runs inside the desktop app, whose globals should stay as they are.
     overrideGlobalObjects: false,
-    serverOptions: { maxHeaderSize: 32 * 1024, headersTimeout: 15_000, requestTimeout: 30_000 }
+    serverOptions: { maxHeaderSize: 32 * 1024, headersTimeout: 15_000, requestTimeout: REQUEST_TIMEOUT }
   }) as Server
 
   let failure: unknown = new Error('No port given')

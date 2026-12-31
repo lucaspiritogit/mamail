@@ -219,18 +219,21 @@ a { color: var(--accent); text-underline-offset: 2px; }
 .action:disabled { color: var(--text-muted); opacity: 0.7; text-decoration: line-through; }
 .selection .action { height: 32px; }
 
-.undo-place { position: fixed; z-index: 3; left: 50%; bottom: 20px; max-width: calc(100vw - 24px); translate: -50% 0; }
-.undo-bar { display: flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 4px 0 16px; background: var(--text); color: var(--bg); font-family: var(--mono); font-size: 12.5px; }
-.undo-bar > span { overflow-wrap: anywhere; }
+.undo-place { position: fixed; z-index: 3; left: 50%; bottom: 20px; display: flex; flex-direction: column; align-items: center; gap: 6px; width: max-content; max-width: min(640px, calc(100vw - 24px)); translate: -50% 0; }
+.undo-bar { display: flex; align-items: center; gap: 4px; min-height: 40px; padding: 1px 4px 1px 16px; background: var(--text); color: var(--bg); font-family: var(--mono); font-size: 12.5px; }
+.undo-bar > span { padding-block: 6px; overflow-wrap: anywhere; }
 .undo-bar button { color: var(--on-inverse); }
 .undo-bar button:hover { background: none; text-decoration: underline; color: var(--on-inverse); }
 .undo-bar :focus-visible { outline-color: var(--on-inverse); outline-offset: -3px; }
-.undo-button { height: 36px; margin-left: 8px; padding: 0 12px; border: 0; background: none; font-weight: 700; }
+.undo-bar .countdown, .sending-now { font-variant-numeric: tabular-nums; }
+.sending-now { display: flex; align-items: center; gap: 10px; padding-right: 12px; }
+.sending-now .spinner { color: var(--on-inverse); }
+.undo-button { flex: none; height: 36px; margin-left: 8px; padding: 0 12px; border: 0; background: none; font-weight: 700; }
 
 /* Reading pane */
 .reading { display: flex; flex-direction: column; background: var(--bg); overflow: hidden; }
 .reading > .empty { flex: 1; min-height: 0; height: auto; }
-.toolbar { display: flex; flex: none; align-items: center; height: 52px; padding: 0 14px; border-bottom: 1px solid var(--line); }
+.toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; min-height: 52px; padding: 0 14px; border-bottom: 1px solid var(--line); }
 .message { display: flex; flex: 1; flex-direction: column; position: relative; min-height: 0; }
 .message-header { flex: none; max-height: 45%; overflow-y: auto; padding: 18px 24px 14px; border-bottom: 1px solid var(--line); user-select: text; cursor: auto; }
 .message-header h1 { margin-bottom: 10px; font-size: 20px; font-weight: 620; line-height: 1.3; letter-spacing: -0.012em; overflow-wrap: anywhere; }
@@ -253,6 +256,59 @@ a { color: var(--accent); text-underline-offset: 2px; }
 .plain-text:focus-visible { outline-offset: -2px; }
 .link-destination { position: absolute; left: 0; bottom: 0; max-width: 100%; padding: 4px 12px; overflow: hidden; border-top: 1px solid var(--line); border-right: 1px solid var(--line); background: var(--bg-sidebar); color: var(--text-muted); font: 12px/1.45 var(--mono); text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
 .link-destination strong { color: var(--text); }
+
+/* Writing. The tools stay in place, and everything below them scrolls when there is no room. */
+.composer { position: relative; }
+.composer .toolbar { flex-wrap: nowrap; gap: 4px; padding-left: 24px; }
+.composer .toolbar .button { margin-right: 6px; }
+.save-state { flex: 1; min-width: 0; padding: 0 8px; overflow: hidden; color: var(--text-muted); font: 12px var(--mono); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.save-state.failed { color: var(--danger); font-weight: 700; }
+.compose-body { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto; }
+.compose-row { position: relative; display: flex; flex: none; align-items: center; min-height: 40px; padding: 0 14px 0 24px; border-bottom: 1px solid var(--line); }
+.compose-row:focus-within { z-index: 1; box-shadow: inset 2px 0 0 var(--accent); }
+.compose-row > label { flex: none; width: 9ch; color: var(--text-muted); font: 12px var(--mono); }
+.compose-row > input { flex: 1; min-width: 0; height: 40px; padding: 0; border: 0; outline: 0; background: none; text-overflow: ellipsis; user-select: text; cursor: text; }
+.compose-row > select { flex: 0 1 auto; field-sizing: content; min-width: 0; height: 30px; margin: 0 auto 0 -4px; padding: 0; border: 0; background: var(--bg); text-overflow: ellipsis; }
+.row-button { flex: none; height: 30px; padding: 0 10px; border: 0; background: none; color: var(--text-muted); font: 12px var(--mono); }
+.row-button:hover { background: var(--bg-hover); color: var(--text); }
+.suggestions { position: absolute; z-index: 2; top: 100%; left: calc(24px + 9ch - 10px); right: 14px; max-width: 520px; max-height: 296px; overflow-y: auto; border: 1px solid var(--line-strong); background: var(--bg); }
+.suggestions li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-height: 34px; padding: 7px 10px; }
+.suggestions li:hover { background: var(--bg-hover); }
+.suggestions [aria-selected=true] { background: var(--bg-selected); }
+.suggestion-name { overflow-wrap: anywhere; }
+.suggestion-address { color: var(--text-muted); font: 12px var(--mono); overflow-wrap: anywhere; }
+.suggestions [aria-selected=true] .suggestion-address, .suggestion-address:only-child { color: var(--text); }
+.compose-text { flex: 1 0 auto; height: 0; min-height: 200px; padding: 18px 24px 24px; border: 0; outline: 0; background: none; font-size: 14px; line-height: 1.6; resize: none; user-select: text; cursor: text; }
+/* Where the text can set the height, everything scrolls as one and long quotes have no scroll bar of their own. */
+@supports (field-sizing: content) {
+  .compose-text { field-sizing: content; height: auto; overflow: hidden; }
+}
+.compose-text:focus-visible { outline: 0; box-shadow: inset 2px 0 0 var(--accent); }
+.compose-note { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 9px 14px 9px 24px; border-bottom: 1px solid var(--line); background: var(--notice-bg); font-size: 13px; }
+p.compose-note { display: block; }
+.compose-note > p { flex: 1 1 260px; overflow-wrap: anywhere; }
+.compose-note.bad { background: var(--danger-bg); }
+.compose-note.bad strong { color: var(--danger); }
+.compose-note.ask { background: var(--bg-selected); }
+.note-actions { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
+.compose-files { flex: none; padding: 0 14px 9px 24px; border-bottom: 1px solid var(--line); }
+.compose-files .attachments { margin-top: 9px; }
+.compose-files li { min-height: 32px; padding: 0 0 0 10px; }
+.compose-files li.failed { flex-wrap: wrap; border-color: var(--danger); }
+.compose-files li > .button { margin: 2px 0; }
+.compose-files .icon-button { height: 30px; }
+.compose-files .upload-error { flex: 1 0 100%; padding: 0 10px 6px 0; color: var(--danger); font-family: var(--sans); }
+.files-total { margin-top: 7px; color: var(--text-muted); font: 11.5px var(--mono); }
+.drop-hint { position: absolute; z-index: 3; inset: 0; display: grid; place-items: center; background: repeating-conic-gradient(var(--veil) 0 25%, transparent 0 50%) 0 0 / calc(var(--dot) * 2) calc(var(--dot) * 2), var(--veil-wash); outline: 2px solid var(--accent); outline-offset: -2px; font: 700 15px var(--mono); pointer-events: none; }
+
+/* Drafts of Mamail itself */
+.draft { position: relative; }
+.draft .row { position: relative; width: 100%; padding-right: 46px; border-width: 0 0 1px; background: none; text-align: left; }
+.draft .row:hover { background: var(--bg-hover); }
+.draft .row:focus-visible { outline-offset: -2px; }
+.draft.selected .row { background: var(--bg-selected); }
+.draft > .icon-button { position: absolute; right: 8px; top: 26px; }
+.draft-problem, .attention, .attention .glyph { color: var(--danger) !important; font-weight: 700; }
 
 /* Empty, error and first-run states */
 .empty, .screen { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; padding: 24px; text-align: center; }
@@ -329,7 +385,7 @@ details[open] > summary::before { content: "[-] " / ""; }
 .waiting p { margin: 0; }
 .waiting .spinner { font-size: 20px; }
 .folder-choice { max-height: min(300px, 45vh); margin: 12px -8px 0; overflow-y: auto; font-family: var(--mono); font-size: 12.5px; }
-.folder-none { margin-top: 14px !important; }
+.folder-none, .field-note { margin-top: 14px !important; }
 .shortcuts { margin: 0; font-size: 13px; }
 .shortcuts > div { display: flex; align-items: center; gap: 14px; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .shortcuts dt { display: flex; flex: 0 0 96px; gap: 5px; }
@@ -476,8 +532,19 @@ details[open] > summary::before { content: "[-] " / ""; }
   .row-check::before { left: 15px; top: 38px; width: 16px; height: 16px; }
   .row.checked .row-check::before { background-size: 8px 8px; }
   .row-unread { left: 19px; }
-  .toolbar { padding: 0 2px; }
-  .toolbar .actions { flex: 1; justify-content: space-between; }
+  .toolbar, .composer .toolbar { padding: 0 2px; }
+  .toolbar .actions:last-child { flex: 1 0 auto; justify-content: space-between; }
+  .composer .close-button { display: none; }
+  .compose-row, .compose-note, .compose-files { padding-left: 16px; }
+  .compose-row, .compose-row > input, .compose-row > select, .row-button { min-height: 44px; }
+  .compose-row > label { width: 8ch; }
+  .compose-text { padding: 14px 16px 24px; }
+  .compose-files li, .suggestions li { min-height: 44px; }
+  .compose-files .icon-button { height: 44px; }
+  .suggestions { left: 0; right: 0; max-width: none; }
+  .suggestions li { align-content: center; padding-left: 16px; }
+  .draft .row { padding-left: 27px; padding-right: 56px; }
+  .draft > .icon-button { right: 4px; top: 20px; }
   .toolbar .back-button { padding: 0; }
   .toolbar .back-button .glyph { font-size: 22px; }
   .toolbar .action, .selection .actions .action { padding: 0 8px; }

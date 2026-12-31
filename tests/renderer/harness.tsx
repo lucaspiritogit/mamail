@@ -1,7 +1,7 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { expect } from 'vitest'
-import type { Account, Folder, MailEvent, MamailApi, MessageDetail, MessageSummary, Result } from '@shared/types'
+import type { Account, Draft, Folder, MailEvent, MamailApi, MessageDetail, MessageSummary, Result } from '@shared/types'
 import { ApiContext } from '../../src/renderer/src/api'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -10,8 +10,12 @@ export const ok = <T,>(value: T): Result<T> => ({ ok: true, value })
 export const fail = (error: string): Result<never> => ({ ok: false, error })
 export const account: Account = {
   id: 1, email: 'me@a.test', label: 'Work', provider: 'generic', signIn: 'password', color: '#123456', status: 'idle',
-  lastError: null, lastSyncAt: 1
+  lastError: null, lastSyncAt: 1, senderName: 'Me', sending: 'ready', smtp: { host: 'smtp.a.test', port: 465, secure: true }
 }
+export const draft = (change: Partial<Draft> = {}): Draft => ({
+  id: 50, accountId: 1, kind: 'new', to: '', cc: '', bcc: '', subject: '', text: '', attachments: [], updatedAt: 1000,
+  status: 'editing', sendAt: null, error: null, ...change
+})
 export const folders: Folder[] = [
   { id: 1, accountId: 1, path: 'INBOX', name: 'Inbox', role: 'inbox', unread: 0 },
   { id: 2, accountId: 1, path: 'Receipts', name: 'Receipts', role: 'other', unread: 0 },
@@ -44,6 +48,16 @@ export const defaults: MamailApi = {
   undoAction: async () => ok({ activityId: null, changed: 1, failed: [] }),
   listActivity: async () => ok([]),
   searchMessages: async () => ok({ messages: [], next: null }),
+  listDrafts: async () => ok([]),
+  createDraft: async () => fail('not used'),
+  saveDraft: async (input) => ok(draft(input)),
+  addDraftAttachment: async () => fail('not used'),
+  removeDraftAttachment: async () => fail('not used'),
+  discardDraft: async () => ok(null),
+  sendDraft: async () => fail('not used'),
+  cancelSend: async () => fail('not used'),
+  suggestRecipients: async () => ok([]),
+  updateSending: async () => ok(account),
   listAgentConnections: async () => ok([]),
   createAgentConnection: async () => fail('not used'),
   revokeAgentConnection: async () => ok(null),

@@ -28,6 +28,9 @@ export const SIGNED_OUT = 'You were logged out of Mamail. Log in again to contin
 export const UNREACHABLE = 'Mamail’s server could not be reached. Check that it is running and that you are online.'
 const BROKEN = 'Mamail’s server gave an answer that makes no sense. Try again.'
 
+/** Browsers let a page finish requests of up to 64 KB after it was closed. */
+const KEEPALIVE_LIMIT = 60_000
+
 const FIRST_RETRY = 1000
 const LAST_RETRY = 30_000
 
@@ -147,18 +150,28 @@ export function createHttpClient(options: HttpOptions = {}): { api: MamailApi; s
       return null
     }
   }
-  const post = (path: string, body: unknown): ReturnType<typeof send> =>
-    send(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  const post = async (path: string, argument: unknown, outlivesPage = false): ReturnType<typeof send> => {
+    const body = JSON.stringify(argument)
+    const init: RequestInit = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }
+    if (outlivesPage && new Blob([body]).size <= KEEPALIVE_LIMIT) {
+      const answer = await send(path, { ...init, keepalive: true })
+      if (answer) return answer
+      // The limit counts for all such requests together, so this one may have been refused by the browser.
+    }
+    return send(path, init)
+  }
 
   const errorFor = (status: number, body: unknown): string => {
     if (isRecord(body) && typeof body.error === 'string' && body.error) return body.error
+    if (status === 413) return 'This is too large for Mamail’s server, or for the proxy in front of it.'
+    if (status === 408) return 'The connection was too slow, and Mamail’s server stopped waiting. Try again.'
     if (status === 429) return 'Too many attempts. Wait a moment, then try again.'
     if (status === 502 || status === 503 || status === 504) return UNREACHABLE
     return status >= 400 ? `Mamail’s server could not do that (error ${status}). Try again.` : BROKEN
   }
 
   const call = async (method: ApiMethod, argument: unknown): Promise<Result<unknown>> => {
-    const answer = await post(`/api/${method}`, { argument })
+    const answer = await post(`/api/${method}`, { argument }, method === 'saveDraft')
     if (!answer) return { ok: false, error: UNREACHABLE }
     if (answer.status === 401) {
       loseSession()

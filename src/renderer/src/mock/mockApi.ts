@@ -5,12 +5,16 @@
  * or setup shows the web client; its password is 'correct horse' and its setup code is 1234-ABCD.
  * ?mock=unset hides Microsoft sign-in. Microsoft addresses starting with alias, admin or noimap show
  * those cases, and every other one signs in after a few seconds.
+ * Sent mail waits ten seconds and then works, except for these recipients: an address starting with fail is
+ * refused, with unsure the connection breaks at the end, and with nocopy the mail is sent but not saved in Sent.
+ * ?mock=nosave makes saving drafts fail. The SMTP server wrong.example.com is refused.
  */
 import type {
   Account, ActivityEntry, AgentConnection, AgentRun, AgentRunKind, DiscoveredSettings, Folder, FolderRole, MailEvent,
-  MessageAction, MessageCursor, MessageDetail, MessagePage, MessageSummary, MicrosoftSignInInput, MicrosoftSignInResult,
+  Draft, EmailAddress, MessageAction, MessageCursor, MessageDetail, MessagePage, MessageSummary, MicrosoftSignInInput, MicrosoftSignInResult,
   MamailApi, Result
 } from '@shared/types'
+import { MAX_ATTACHMENT_BYTES } from '@shared/types'
 import type { SessionState, WebSession } from '../lib/httpApi'
 
 export const MOCK_MARKER = 'mamail-mock-data'
@@ -61,6 +65,18 @@ const SENDERS: [name: string, address: string, subject: string, snippet: string,
   ['Priya Raman', 'priya@studio.example.com', 'Contract, second draft', 'I changed the delivery dates in section 4 and left two comments for you.', 'I changed the delivery dates in section 4 and left two comments for you.\n\nPriya'],
   ['City Library', 'loans@library.example.org', 'Two books are due on Friday', 'You can renew both online if nobody is waiting for them.', 'Due on Friday:\n\n- The Shape of a Pocket\n- A Pattern Language\n\nRenew at www.library.example.org/renew.']
 ]
+
+const PEOPLE: EmailAddress[] = [
+  { name: 'Marta Oliveira', address: 'marta@example.org' },
+  { name: 'Weber, Jonas', address: 'jonas.weber@example.com' },
+  { name: 'Priya Raman', address: 'priya@studio.example.com' },
+  { name: 'Leo Brandt', address: 'leo@example.org' },
+  { name: 'Marta Olsen (print shop)', address: 'orders@printshop.example.net' },
+  { name: 'City Library', address: 'loans@library.example.org' },
+  { name: 'Hosting Billing', address: 'billing@example.net' },
+  { name: '', address: 'mara.lind@example.com' }
+]
+const SEND_DELAY = 10_000
 
 const FOLDER_SETS: Record<string, [string, FolderRole][]> = {
   gmail: [['Inbox', 'inbox'], ['Sent Mail', 'sent'], ['Drafts', 'drafts'], ['All Mail', 'all'], ['Spam', 'junk'], ['Bin', 'trash'], ['Receipts', 'other']],
@@ -153,6 +169,8 @@ export function createMockApi(mode: string | null = null, isWeb = false): Mamail
   let connections: AgentConnection[] = []
   let runs: AgentRun[] = []
   let runTimer: ReturnType<typeof setTimeout> | undefined
+  let drafts: Draft[] = []
+  const sendTimers = new Map<number, ReturnType<typeof setTimeout>>()
   /** Off while the sample activity is made. */
   let refuses = false
 
@@ -187,7 +205,9 @@ export function createMockApi(mode: string | null = null, isWeb = false): Mamail
 
   const createAccount = (data: Pick<Account, 'email' | 'label' | 'provider' | 'color'> & Partial<Account>, inboxSize: number): Account => {
     const account: Account = {
-      id: nextId++, signIn: 'password', status: 'idle', lastError: null, lastSyncAt: Date.now() - 4 * MINUTE, ...data
+      id: nextId++, signIn: 'password', status: 'idle', lastError: null, lastSyncAt: Date.now() - 4 * MINUTE,
+      senderName: 'Ana Sample', sending: 'ready',
+      smtp: data.signIn === 'microsoft' ? null : { host: `smtp.${data.email.split('@')[1]}`, port: 465, secure: true }, ...data
     }
     accounts.push(account)
     for (const [name, role] of FOLDER_SETS[data.provider] ?? FOLDER_SETS.other!) {
@@ -218,11 +238,11 @@ export function createMockApi(mode: string | null = null, isWeb = false): Mamail
     createAccount({ email: 'hello@samplestudio.example', label: 'Studio', provider: 'hostinger', color: '#7a5bd0' }, 600)
     createAccount({
       email: 'ana@club.example.org', label: 'Sailing club', provider: 'generic', color: '#1d9a8a',
-      status: 'auth-error', lastError: 'AUTHENTICATIONFAILED', lastSyncAt: Date.now() - 3 * 24 * 60 * MINUTE
+      sending: 'no-server', smtp: null, status: 'auth-error', lastError: 'AUTHENTICATIONFAILED', lastSyncAt: Date.now() - 3 * 24 * 60 * MINUTE
     }, 80)
     createAccount({
       email: 'ana.sample@outlook.com', label: 'Outlook', provider: 'outlook', signIn: 'microsoft', color: '#c98a1b',
-      status: 'auth-error', lastError: 'Microsoft needs you to sign in again.', lastSyncAt: Date.now() - 26 * 60 * MINUTE
+      sending: 'sign-in-again', status: 'auth-error', lastError: 'Microsoft needs you to sign in again.', lastSyncAt: Date.now() - 26 * 60 * MINUTE
     }, 60)
   }
 
@@ -314,6 +334,59 @@ export function createMockApi(mode: string | null = null, isWeb = false): Mamail
 
   refuses = mode === 'refuse'
 
+  const newDraft = (data: Partial<Draft> & Pick<Draft, 'accountId'>): Draft => ({
+    id: nextId++, kind: 'new', to: '', cc: '', bcc: '', subject: '', text: '', attachments: [], updatedAt: Date.now(),
+    status: 'editing', sendAt: null, error: null, ...data
+  })
+  if (mode !== 'empty') {
+    drafts = [newDraft({
+      accountId: accounts[1]!.id, to: 'Priya Raman <priya@studio.example.com>', subject: 'Dates for the spring workshop',
+      text: 'Hi Priya,\n\nthese are the weekends that would work for us:\n', updatedAt: Date.now() - 95 * MINUTE
+    })]
+  }
+  const setDraft = (id: number, change: Partial<Draft>): Result<Draft> => {
+    drafts = drafts.map((draft) => (draft.id === id ? { ...draft, ...change } : draft))
+    emit({ type: 'drafts-changed' })
+    const draft = drafts.find((item) => item.id === id)
+    return draft ? ok(draft) : fail('This draft does not exist any more.')
+  }
+  /** Why a draft cannot be changed now, or null. */
+  const lockedDraft = (id: number): Result<never> | null => {
+    const draft = drafts.find((item) => item.id === id)
+    if (!draft) return fail('This draft does not exist any more.')
+    return draft.status === 'queued' || draft.status === 'sending' ? fail('This mail is already being sent.') : null
+  }
+  const deliver = async (id: number): Promise<void> => {
+    setDraft(id, { status: 'sending', sendAt: null })
+    await wait(1200)
+    const draft = drafts.find((item) => item.id === id)
+    if (!draft) return
+    const meets = (start: string): boolean => new RegExp(`(^|[\\s,;<])${start}[^\\s,;]*@`, 'i').test(`${draft.to},${draft.cc},${draft.bcc}`)
+    if (meets('fail')) {
+      setDraft(id, { status: 'editing', error: 'This mail was not sent. The mail server refused fail@example.org. Nobody got the mail. Check or remove this address.' })
+    } else if (meets('unsure')) {
+      setDraft(id, { status: 'unconfirmed', error: 'The connection was lost at the end, so Mamail does not know whether this mail was sent. Look in your Sent folder or ask the recipient before you send it again.' })
+    } else {
+      drafts = drafts.filter((item) => item.id !== id)
+      const account = accounts.find((item) => item.id === draft.accountId)!
+      const folder = folders.find((item) => item.accountId === draft.accountId && item.role === 'sent')
+      const isCopied = !meets('nocopy')
+      if (folder && isCopied) {
+        messages.push({
+          id: nextId++, accountId: account.id, folderId: folder.id, subject: draft.subject, fromName: account.senderName,
+          fromAddress: account.email, date: Date.now(), snippet: draft.text.slice(0, 120), seen: true, flagged: false,
+          hasAttachments: draft.attachments.length > 0, body: draft.text
+        })
+        emit({ type: 'messages-changed', accountId: account.id })
+      }
+      emit({
+        type: 'mail-sent', draftId: id, accountId: account.id, subject: draft.subject,
+        warning: isCopied ? null : 'The mail was sent, but no copy could be saved in the Sent folder.'
+      })
+      emit({ type: 'drafts-changed' })
+    }
+  }
+
   return {
     async discoverSettings(email) {
       await wait(700)
@@ -372,7 +445,7 @@ export function createMockApi(mode: string | null = null, isWeb = false): Mamail
     async signInAgain({ accountId, chooseAccount }) {
       if (!(await browserSignIn())) return ok({ status: 'cancelled' })
       if (!chooseAccount) return ok({ status: 'wrong-account', signedInAs: 'someone.else@outlook.com' })
-      setAccount(accountId, { status: 'idle', lastError: null, lastSyncAt: Date.now() })
+      setAccount(accountId, { status: 'idle', lastError: null, lastSyncAt: Date.now(), sending: 'ready' })
       return ok({ status: 'done', account: accounts.find((account) => account.id === accountId)! })
     },
     async updatePassword({ accountId, password }) {
@@ -386,6 +459,7 @@ export function createMockApi(mode: string | null = null, isWeb = false): Mamail
       accounts = accounts.filter((account) => account.id !== accountId)
       folders = folders.filter((folder) => folder.accountId !== accountId)
       messages = messages.filter((message) => message.accountId !== accountId)
+      drafts = drafts.filter((draft) => draft.accountId !== accountId)
       emit({ type: 'accounts-changed' })
       return ok(null)
     },
@@ -434,6 +508,102 @@ export function createMockApi(mode: string | null = null, isWeb = false): Mamail
       return ok({ activityId: null, changed: old.size, failed: [] })
     },
     listActivity: async () => ok(activity.slice(0, 100).map(({ before: _before, ...entry }) => entry)),
+    async listDrafts() {
+      await wait(40)
+      return ok([...drafts].sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id))
+    },
+    async createDraft(input) {
+      await wait(80)
+      let draft: Draft
+      if (input.kind === 'new') draft = newDraft({ accountId: input.accountId })
+      else {
+        const message = messages.find((item) => item.id === input.messageId)
+        if (!message) return fail('This message is no longer available.')
+        const own = accounts.find((account) => account.id === message.accountId)!.email
+        const text = message.body.startsWith('<')
+          ? (new DOMParser().parseFromString(message.body.replace(/<script.*?<\/script>/gs, ''), 'text/html').body.textContent ?? '')
+              .trim().replace(/\s*\n\s*/g, '\n')
+          : message.body
+        const from = message.fromName ? `${message.fromName} <${message.fromAddress}>` : message.fromAddress
+        const date = new Date(message.date).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
+        const subject = message.subject.replace(/^(re|fwd?):\s*/i, '')
+        const isForward = input.kind === 'forward'
+        draft = newDraft({
+          accountId: message.accountId, kind: input.kind, to: isForward ? '' : from,
+          cc: input.kind === 'reply-all' && message.id % 4 === 0 ? 'Leo Brandt <leo@example.org>' : '',
+          subject: `${isForward ? 'Fwd' : 'Re'}: ${subject}`,
+          text: isForward
+            ? `\n\n---------- Forwarded message ----------\nFrom: ${from}\nDate: ${date}\nSubject: ${message.subject}\nTo: ${own}\n\n${text}`
+            : `\n\nOn ${date}, ${from} wrote:\n${text.split('\n').map((line) => (line ? `> ${line}` : '>')).join('\n')}`,
+          attachments: isForward && message.hasAttachments
+            ? [{ id: nextId++, filename: 'invoice-88213.pdf', mimeType: 'application/pdf', size: 84_212 }] : []
+        })
+      }
+      drafts = [draft, ...drafts]
+      emit({ type: 'drafts-changed' })
+      return ok(draft)
+    },
+    async saveDraft({ id, ...fields }) {
+      await wait(120)
+      if (mode === 'nosave') return fail('The disk is full.')
+      return lockedDraft(id) ?? setDraft(id, { ...fields, updatedAt: Date.now(), status: 'editing', error: null })
+    },
+    async addDraftAttachment({ draftId, filename, mimeType, data }) {
+      const size = Math.floor((data.length * 3) / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
+      await wait(400 + size / 4000)
+      const locked = lockedDraft(draftId)
+      if (locked) return locked
+      const { attachments } = drafts.find((draft) => draft.id === draftId)!
+      if (attachments.reduce((sum, item) => sum + item.size, size) > MAX_ATTACHMENT_BYTES) {
+        return fail('The attachments are too large.')
+      }
+      return setDraft(draftId, { attachments: [...attachments, { id: nextId++, filename, mimeType, size }] })
+    },
+    async removeDraftAttachment({ draftId, attachmentId }) {
+      await wait(120)
+      const { attachments } = drafts.find((draft) => draft.id === draftId) ?? { attachments: [] }
+      return lockedDraft(draftId) ?? setDraft(draftId, { attachments: attachments.filter((item) => item.id !== attachmentId) })
+    },
+    async discardDraft(draftId) {
+      await wait(120)
+      if (drafts.find((draft) => draft.id === draftId)?.status === 'sending') return fail('This mail is already being sent.')
+      clearTimeout(sendTimers.get(draftId))
+      drafts = drafts.filter((draft) => draft.id !== draftId)
+      emit({ type: 'drafts-changed' })
+      return ok(null)
+    },
+    async sendDraft(draftId) {
+      await wait(150)
+      const locked = lockedDraft(draftId)
+      if (locked) return locked
+      const draft = drafts.find((item) => item.id === draftId)!
+      const bad = [draft.to, draft.cc, draft.bcc].join(',').replace(/"[^"]*"/g, '').split(/[,;]/).map((item) => item.trim())
+        .find((item) => item && !/[^\s<>]+@[^\s<>]+\.[^\s<>]+/.test(item))
+      if (bad) return fail(`“${bad}” is not an email address.`)
+      if (accounts.find((account) => account.id === draft.accountId)?.sending !== 'ready') return fail('This account cannot send yet.')
+      sendTimers.set(draftId, setTimeout(() => void deliver(draftId), SEND_DELAY))
+      return setDraft(draftId, { status: 'queued', sendAt: Date.now() + SEND_DELAY, error: null })
+    },
+    async cancelSend(draftId) {
+      await wait(80)
+      if (drafts.find((draft) => draft.id === draftId)?.status !== 'queued') return fail('It is already on its way.')
+      clearTimeout(sendTimers.get(draftId))
+      return setDraft(draftId, { status: 'editing', sendAt: null })
+    },
+    async suggestRecipients(text) {
+      await wait(60)
+      const wanted = text.toLowerCase()
+      return ok(PEOPLE.filter(({ name, address }) => `${name} ${address}`.toLowerCase().includes(wanted)).slice(0, 8))
+    },
+    async updateSending({ accountId, senderName, smtp }) {
+      await wait(900)
+      if (smtp?.host === 'wrong.example.com') return fail('getaddrinfo ENOTFOUND wrong.example.com')
+      const account = accounts.find((item) => item.id === accountId)!
+      setAccount(accountId, {
+        senderName, smtp, ...(account.signIn === 'microsoft' ? {} : { sending: smtp ? 'ready' : 'no-server' })
+      })
+      return ok(accounts.find((item) => item.id === accountId)!)
+    },
     listAgentConnections: async () => ok(connections),
     async createAgentConnection({ label, access }) {
       await wait(300)

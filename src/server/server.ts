@@ -13,7 +13,7 @@ import { OwnerAuth } from './auth'
 import { isLoopbackHost, type ServerConfig } from './config'
 import { EventHub } from './events'
 import { listen } from './listen'
-import { createPublicFetch, createPublicImapClient } from './network'
+import { createPublicFetch, createPublicImapClient, createPublicSmtpClient } from './network'
 import { LoginLimiter } from './rate-limit'
 import { createSecretBox, loadSecretKey } from './secret-box'
 import { loadStaticFiles } from './static'
@@ -57,7 +57,7 @@ export async function startServer(config: ServerConfig, { webDir, warn, engine: 
     secretBox,
     onEvent: (event) => events?.emit(event),
     discovery: { fetch: createPublicFetch(), resolveMx },
-    ...(config.allowPrivateImap ? {} : { createClient: createPublicImapClient() }),
+    ...(config.allowPrivateImap ? {} : { createClient: createPublicImapClient(), createSmtp: createPublicSmtpClient() }),
     ...overrides,
     microsoft: {
       clientId: microsoftClientId(),

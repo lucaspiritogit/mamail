@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useReducer, useRef, useSyncExternalStore } from 'react'
 import { NARROW_QUERY, type Pane } from './panes'
 
 const query = (): MediaQueryList | null => (typeof matchMedia === 'function' ? matchMedia(NARROW_QUERY) : null)
@@ -21,12 +21,15 @@ export function useNarrowNavigation(pane: Pane, onBack: () => void): boolean {
   const narrow = useSyncExternalStore(subscribe, isNarrow)
   const pushed = useRef(false)
   const lastPane = useRef(pane)
+  const [pops, countPop] = useReducer((count: number) => count + 1, 0)
 
   useEffect(() => {
     const onPopState = (): void => {
       if (!pushed.current) return
       pushed.current = false
       onBack()
+      // A draft that could not be saved stays open, and then the next "back" must work as well.
+      countPop()
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
@@ -41,12 +44,14 @@ export function useNarrowNavigation(pane: Pane, onBack: () => void): boolean {
       pushed.current = false
       history.back()
     }
-  }, [narrow, pane])
+  }, [narrow, pane, pops])
 
   useEffect(() => {
     if (lastPane.current === pane) return
     lastPane.current = pane
-    if (narrow) document.querySelector<HTMLElement>(PANE_SELECTOR[pane])?.focus({ preventScroll: true })
+    const element = document.querySelector<HTMLElement>(PANE_SELECTOR[pane])
+    // The composer has chosen one of its fields already.
+    if (narrow && !element?.contains(document.activeElement)) element?.focus({ preventScroll: true })
   }, [narrow, pane])
   return narrow
 }

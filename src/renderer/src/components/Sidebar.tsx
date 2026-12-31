@@ -13,6 +13,10 @@ interface SidebarProps {
   folders: Folder[]
   /** Null while something else than a mailbox is shown. */
   view: MessageView | null
+  /** Drafts of Mamail itself, not the ones on the mail servers. */
+  drafts: { count: number; needAttention: boolean; isOpen: boolean }
+  onDrafts: () => void
+  onSendingSettings: (account: Account) => void
   isAgentOpen: boolean
   isAgentRunning: boolean
   now: number
@@ -28,8 +32,8 @@ interface SidebarProps {
 const ROLE_ORDER: FolderRole[] = ['inbox', 'drafts', 'sent', 'archive', 'all', 'junk', 'trash', 'other']
 
 export function Sidebar({
-  accounts, folders, view, isAgentOpen, isAgentRunning, now, onView, onAgent, onClose, onAddAccount, onReconnect,
-  onRemoveAccount
+  accounts, folders, view, drafts, isAgentOpen, isAgentRunning, now, onView, onDrafts, onAgent, onClose, onAddAccount,
+  onReconnect, onSendingSettings, onRemoveAccount
 }: SidebarProps) {
   const inboxUnread = (accountId?: number): number =>
     folders
@@ -64,6 +68,21 @@ export function Sidebar({
           {item({ kind: 'unified', filter: 'all' }, 'All inboxes', inboxUnread(), '≡')}
           {item({ kind: 'unified', filter: 'unread' }, 'Unread', 0, '■')}
           {item({ kind: 'unified', filter: 'flagged' }, 'Starred', 0, '✱')}
+          {(drafts.count > 0 || drafts.isOpen) && (
+            <li>
+              <button
+                type="button" className="nav-item" aria-current={drafts.isOpen ? 'page' : undefined}
+                title="Mail you started to write in Mamail" onClick={onDrafts}
+              >
+                <Glyph>¶</Glyph>
+                <span className="nav-label">Drafts</span>
+                {drafts.needAttention && (
+                  <span className="attention"><Glyph>[!]</Glyph><span className="visually-hidden">Not everything was sent. </span></span>
+                )}
+                <Count value={drafts.count} what="drafts" />
+              </button>
+            </li>
+          )}
           <li className="agent-item">
             <button type="button" className="nav-item" aria-current={isAgentOpen ? 'page' : undefined} onClick={onAgent}>
               <Glyph>›</Glyph>
@@ -81,6 +100,7 @@ export function Sidebar({
               unread={inboxUnread(account.id)}
               now={now}
               onReconnect={() => onReconnect(account)}
+              onSendingSettings={() => onSendingSettings(account)}
               onRemove={() => onRemoveAccount(account)}
             >
               {folders
@@ -139,11 +159,12 @@ interface AccountSectionProps {
   unread: number
   now: number
   onReconnect: () => void
+  onSendingSettings: () => void
   onRemove: () => void
   children: ReactNode
 }
 
-function AccountSection({ account, unread, now, onReconnect, onRemove, children }: AccountSectionProps) {
+function AccountSection({ account, unread, now, onReconnect, onSendingSettings, onRemove, children }: AccountSectionProps) {
   const [open, setOpen] = useState(false)
   const failed = account.status === 'error' || account.status === 'auth-error'
   return (
@@ -176,6 +197,12 @@ function AccountSection({ account, unread, now, onReconnect, onRemove, children 
             </li>
           )}
           <li>
+            <button type="button" className="nav-item subtle" onClick={onSendingSettings}>
+              <Glyph>→</Glyph>
+              <span className="nav-label">{account.sending === 'ready' ? 'Sending settings…' : 'Set up sending…'}</span>
+            </button>
+          </li>
+          <li>
             <button type="button" className="nav-item subtle" onClick={onRemove}>
               <Glyph>×</Glyph>
               <span className="nav-label">Remove account…</span>
@@ -196,12 +223,12 @@ function statusText(account: Account, now: number): string {
   }
 }
 
-function Count({ value }: { value: number }) {
+function Count({ value, what = 'unread' }: { value: number; what?: string }) {
   if (value <= 0) return null
   return (
     <span className="count">
       {value > 9999 ? '9999+' : value}
-      <span className="visually-hidden"> unread</span>
+      <span className="visually-hidden"> {what}</span>
     </span>
   )
 }

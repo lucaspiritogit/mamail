@@ -1,13 +1,18 @@
 export type Command =
   | 'next' | 'previous' | 'archive' | 'trash' | 'star' | 'unread' | 'move' | 'select' | 'undo' | 'search' | 'help' | 'clear'
+  | 'compose' | 'reply' | 'reply-all' | 'forward'
 
 const KEYS: Record<string, Command> = {
   j: 'next', k: 'previous', e: 'archive', '#': 'trash', Delete: 'trash', s: 'star', u: 'unread', m: 'move', x: 'select',
-  z: 'undo', '/': 'search', '?': 'help', Escape: 'clear'
+  c: 'compose', r: 'reply', a: 'reply-all', f: 'forward', z: 'undo', '/': 'search', '?': 'help', Escape: 'clear'
 }
 
 export const SHORTCUTS: [keys: string[], meaning: string][] = [
   [['j', 'k'], 'Next or previous message'],
+  [['c'], 'Write a mail'],
+  [['r', 'a'], 'Reply, or reply to all'],
+  [['f'], 'Forward'],
+  [['Ctrl Enter'], 'Send the mail you are writing'],
   [['e'], 'Archive'],
   [['#'], 'Move to trash'],
   [['s'], 'Star, or remove the star'],
@@ -15,7 +20,7 @@ export const SHORTCUTS: [keys: string[], meaning: string][] = [
   [['m'], 'Move to a folder'],
   [['x'], 'Select the open message'],
   [['Esc'], 'Clear the selection'],
-  [['z'], 'Undo the last change'],
+  [['z'], 'Undo the last change, or stop a mail that waits to be sent'],
   [['/', 'Ctrl K'], 'Search'],
   [['?'], 'Show these shortcuts']
 ]

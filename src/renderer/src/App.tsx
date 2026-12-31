@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { Account, Folder, MessageAction, MessageSummary, MessageView } from '@shared/types'
+import type { Account, Draft, Folder, MessageAction, MessageSummary, MessageView } from '@shared/types'
 import { useApi, useLoaded, useMessage, useNow } from './api'
-import { ActionBar, possibleActions, type QuickAction } from './components/ActionBar'
+import { ActionBar, possibleActions, ReplyBar, type QuickAction } from './components/ActionBar'
 import { AddAccountDialog } from './components/AddAccountDialog'
 import { AgentPage } from './components/agent/AgentPage'
+import { Composer } from './components/Composer'
+import { DiscardDraftDialog } from './components/DiscardDraftDialog'
+import { DraftList } from './components/DraftList'
 import { Glyph, Spinner } from './components/Marks'
 import { MessageList, type SelectMode } from './components/MessageList'
 import { MoveDialog } from './components/MoveDialog'
@@ -11,17 +14,22 @@ import { Nest } from './components/Nest'
 import { ReadingPane } from './components/ReadingPane'
 import { ReconnectDialog, reconnectLabel } from './components/ReconnectDialog'
 import { RemoveAccountDialog } from './components/RemoveAccountDialog'
+import { MailtoContext } from './components/SafeLink'
 import { SearchField } from './components/SearchField'
+import { SendingDialog } from './components/SendingDialog'
 import { ShortcutsDialog } from './components/ShortcutsDialog'
 import { Sidebar } from './components/Sidebar'
-import { UndoBar } from './components/UndoBar'
+import { SendingBar, UndoBar } from './components/UndoBar'
 import { usePlace, useWebClient } from './components/WebGate'
 import { Wordmark } from './components/Wordmark'
+import { defaultSender, hasContent, hasOthers, needsAttention } from './lib/composeChecks'
+import { parseMailto } from './lib/mailto'
 import { applyFlags, MessageListController, type ListSource } from './lib/messageList'
 import { AutoRead, concernsList, MailActions, nextAfter, type UndoOffer } from './lib/mailActions'
 import { visiblePane } from './lib/panes'
 import { plainError, settle } from './lib/result'
 import { commandFor, type Command } from './lib/shortcuts'
+import { useCompose } from './lib/useCompose'
 import { useNarrowNavigation } from './lib/useNarrowNavigation'
 
 const ALL_INBOXES: MessageView = { kind: 'unified', filter: 'all' }
@@ -46,6 +54,8 @@ export function App() {
   const [area, setArea] = useState<'mail' | 'agent'>('mail')
   const [menuOpen, setMenuOpen] = useState(false)
   const [view, setView] = useState<MessageView>(ALL_INBOXES)
+  /** The list shows drafts instead of the view. */
+  const [showDrafts, setShowDrafts] = useState(false)
   const [searchText, setSearchText] = useState('')
   const [searchAccount, setSearchAccount] = useState<number | undefined>(undefined)
   /** Follows searchText once the typing pauses. Empty = no search. */
@@ -61,7 +71,9 @@ export function App() {
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<Account | null>(null)
-  const [reconnecting, setReconnecting] = useState<Account | null>(null)
+  const [reconnecting, setReconnecting] = useState<{ account: Account; toSend?: boolean } | null>(null)
+  const [settingUp, setSettingUp] = useState<Account | null>(null)
+  const [discarding, setDiscarding] = useState<Draft | null>(null)
   const [syncRequested, setSyncRequested] = useState(false)
   const [syncError, setSyncError] = useState<string | null>(null)
   const [logOutError, setLogOutError] = useState<string | null>(null)
@@ -75,7 +87,31 @@ export function App() {
     () => new Map((accounts.value ?? []).map((account) => [account.id, account])),
     [accounts.value]
   )
+  const isInDrafts = showDrafts && searched === ''
   const viewFolder = view.kind === 'folder' ? foldersById.get(view.folderId) : undefined
+
+  // Writing. An open message waits behind the composer and comes back after it.
+  const isNarrow = useRef(false)
+  const compose = useCompose({
+    onShow: () => {
+      setArea('mail')
+      setMenuOpen(false)
+    },
+    isPaneFree: () => area === 'mail' && !open && !isNarrow.current
+  })
+  const { whenFree } = compose
+  const composing = compose.open
+  const openAccountId = open?.accountId
+  const startNew = (fill?: Parameters<typeof compose.start>[1], accountId?: number): void => {
+    const known = accounts.value ?? []
+    const account = known.find((item) => item.id === accountId && item.sending === 'ready') ?? defaultSender(known, isInDrafts ? undefined : viewFolder)
+    if (account) void compose.start({ kind: 'new', accountId: account.id }, fill)
+  }
+  const writeTo = useRef<(url: string) => void>(() => {})
+  useEffect(() => {
+    writeTo.current = (url) => startNew(parseMailto(url), openAccountId)
+  })
+  const [openMailto] = useState(() => (url: string) => writeTo.current(url))
 
   // What the list shows
   useEffect(() => {
@@ -114,12 +150,14 @@ export function App() {
   const { reload: reloadAccounts } = accounts
   const { reload: reloadFolders } = folders
   const { reload: reloadRuns } = runs
+  const { reload: reloadDrafts } = compose
   const reloadAll = useCallback(() => {
     reloadAccounts()
     reloadFolders()
+    reloadDrafts()
     void list.refresh()
     if (latest.current.detail.status === 'error') latest.current.detail.retry()
-  }, [reloadAccounts, reloadFolders, list])
+  }, [reloadAccounts, reloadFolders, reloadDrafts, list])
   useEffect(
     () =>
       api.onEvent((event) => {
@@ -141,19 +179,25 @@ export function App() {
   }, [open, searchAccount, accounts.value, accountsById])
 
   // Moving around
-  const changeView = useCallback((next: MessageView) => {
-    setArea('mail')
-    setMenuOpen(false)
-    setView(next)
-    setSearchText('')
-    setSearched('')
-    setOpen(null)
-  }, [])
+  const showList = useCallback((next: MessageView | 'drafts') => {
+    whenFree(() => {
+      setArea('mail')
+      setMenuOpen(false)
+      setShowDrafts(next === 'drafts')
+      setChecked(NOTHING_CHECKED)
+      if (next !== 'drafts') setView(next)
+      setSearchText('')
+      setSearched('')
+      setOpen(null)
+    })
+  }, [whenFree])
   const showAgent = useCallback(() => {
-    setArea('agent')
-    setMenuOpen(false)
-    setOpen(null)
-  }, [])
+    whenFree(() => {
+      setArea('agent')
+      setMenuOpen(false)
+      setOpen(null)
+    })
+  }, [whenFree])
   const leaveSearch = (): void => {
     // Without results there is no list to go to, but the shortcuts should work again.
     if (listElement.current) listElement.current.focus()
@@ -162,14 +206,33 @@ export function App() {
   const goBack = useCallback(() => {
     setMenuOpen(false)
     setArea('mail')
-    setOpen(null)
-  }, [])
-  const pane = visiblePane({ menuOpen, area, hasMessage: open !== null })
+    whenFree(() => setOpen(null))
+  }, [whenFree])
+  const pane = visiblePane({ menuOpen, area, hasMessage: open !== null || composing !== null })
   const narrow = useNarrowNavigation(pane, goBack)
+  useEffect(() => {
+    isNarrow.current = narrow
+  })
+
+  // The composer took the focus, so it has to go somewhere when the composer is gone.
+  const beforeCompose = useRef<Element | null>(null)
+  const wasComposing = useRef(false)
+  useEffect(() => {
+    if (wasComposing.current && !composing && (document.activeElement ?? document.body) === document.body) {
+      const before = beforeCompose.current
+      const element = open ? document.querySelector<HTMLElement>('.reading')
+        : before?.isConnected && before !== document.body ? (before as HTMLElement)
+        : document.querySelector<HTMLElement>('.list-scroll[tabindex], .list-pane')
+      element?.focus({ preventScroll: true })
+    }
+    wasComposing.current = composing !== null
+  }, [composing, open])
 
   // Actions
   const checkedMessages = useMemo(() => messages.filter((message) => checked.has(message.id)), [messages, checked])
-  const targets = checkedMessages.length > 0 ? checkedMessages : open ? [open] : []
+  // What is hidden behind the composer or the drafts must not change by accident.
+  const visible = composing ? null : open
+  const targets = isInDrafts ? [] : checkedMessages.length > 0 ? checkedMessages : visible ? [visible] : []
 
   const check = useCallback((message: MessageSummary, mode: SelectMode) => {
     const { messages: rows } = list.getState()
@@ -188,11 +251,15 @@ export function App() {
   const isSelectingByTouch = narrow && checkedMessages.length > 0
   const openMessage = useCallback((message: MessageSummary) => {
     if (isSelectingByTouch) return check(message, 'toggle')
-    setOpen(message)
-    setChecked(NOTHING_CHECKED)
-    lastChecked.current = message.id
-  }, [isSelectingByTouch, check])
+    whenFree(() => {
+      setOpen(message)
+      setChecked(NOTHING_CHECKED)
+      lastChecked.current = message.id
+    })
+  }, [isSelectingByTouch, check, whenFree])
 
+  /** Whether the newest thing to undo is a mail that waits to be sent. */
+  const sentLast = useRef(false)
   const run = useCallback(
     async (chosen: MessageSummary[], action: MessageAction, options: { target?: string; quiet?: boolean } = {}) => {
       const affected = chosen.filter((message) => applyFlags(message, action) !== message || isMove(action))
@@ -207,6 +274,7 @@ export function App() {
       }
       if (leaves) setChecked(NOTHING_CHECKED)
       if (!options.quiet) {
+        sentLast.current = false
         setUndoOffer(null)
         setActionError(null)
       }
@@ -258,6 +326,17 @@ export function App() {
   useEffect(() => autoRead.open(shownId, (id) => readNow.current(id)), [autoRead, shownId])
   useEffect(() => () => autoRead.close(), [autoRead])
 
+  // Answering
+  const canReplyAll = detail.status === 'ready' && open !== null && detail.message.id === open.id &&
+    hasOthers(detail.message, [...accountsById.values()].map((account) => account.email))
+  const write = (): void => {
+    beforeCompose.current = document.activeElement
+    startNew()
+  }
+  const reply = (kind: 'reply' | 'reply-all' | 'forward'): void => {
+    if (visible) void compose.start({ kind, messageId: visible.id })
+  }
+
   // Keys
   const act = (action: QuickAction): void => void run(targets, { kind: action })
   const obey = (command: Command): void => {
@@ -270,11 +349,17 @@ export function App() {
         searchInput.current?.focus()
         searchInput.current?.select()
       })
-      if (narrow) setOpen(null)
+      if (narrow) whenFree(() => setOpen(null))
       return
     }
+    if (command === 'compose') return composing ? undefined : write()
     if (area !== 'mail') return
-    if (command === 'undo') return void undoLast()
+    if (command === 'reply' || command === 'forward') return reply(command)
+    if (command === 'reply-all') return reply(canReplyAll ? 'reply-all' : 'reply')
+    if (command === 'undo') {
+      const mail = compose.stoppable()
+      return void (mail !== null && (sentLast.current || !undoOffer) ? compose.undoSend(mail) : undoLast())
+    }
     if (command === 'clear') return setChecked(NOTHING_CHECKED)
     if (command === 'next' || command === 'previous') {
       const element = listElement.current
@@ -285,7 +370,7 @@ export function App() {
       return
     }
     if (command === 'select') {
-      if (open && messages.some((message) => message.id === open.id)) check(open, 'toggle')
+      if (visible && messages.some((message) => message.id === visible.id)) check(visible, 'toggle')
       return
     }
     if (targets.length === 0) return
@@ -370,183 +455,278 @@ export function App() {
   const syncing = syncRequested || shown.some((account) => account.status === 'syncing')
   const firstSync = shown.some((account) => account.status === 'syncing' && account.lastSyncAt === null)
   const isSearching = searched !== ''
-  const title = isSearching ? 'Search' : viewTitle(view, viewFolder)
+  const title = isSearching ? 'Search' : isInDrafts ? 'Drafts' : viewTitle(view, viewFolder)
   const problems = shown.filter((account) => account.status === 'auth-error' || account.status === 'error')
+  const sentFolder = folderList.find((folder) => folder.accountId === composing?.editor.accountId && folder.role === 'sent')
+  const unsent = compose.waiting.filter((draft) => needsAttention(draft) && draft.id !== composing?.editor.id)
 
   return (
-    <div className="layout" data-pane={pane}>
-      <Sidebar
-        accounts={accounts.value}
-        folders={folderList}
-        view={area === 'mail' && !isSearching ? view : null}
-        isAgentOpen={area === 'agent'}
-        isAgentRunning={runs.value?.some((item) => item.status === 'running') ?? false}
-        now={now}
-        onView={changeView}
-        onAgent={showAgent}
-        onClose={() => setMenuOpen(false)}
-        onAddAccount={() => setAdding(true)}
-        onReconnect={setReconnecting}
-        onRemoveAccount={setRemoving}
-      />
-      {area === 'agent' && <AgentPage runs={runs} now={now} onMenu={() => setMenuOpen(true)} onUndo={undoActivity} />}
-      {area === 'mail' && (
-        <>
-          <section className="list-pane" aria-label="Messages" tabIndex={-1}>
-            <div className="list-top">
-              <header className="list-header">
-                <button type="button" className="icon-button menu-button" aria-label="Show mailboxes" onClick={() => setMenuOpen(true)}>
-                  <Glyph>≡</Glyph>
-                </button>
-                <div>
-                  <h1>{title}</h1>
-                  {viewFolder && !isSearching && <p className="muted">{accountsById.get(viewFolder.accountId)?.label}</p>}
-                </div>
-                <button
-                  type="button" className="sync-button" aria-label="Sync now" title="Sync now"
-                  aria-busy={syncing} disabled={syncRequested} onClick={() => void sync()}
-                >
-                  {syncing && <Spinner />}
-                  Sync
-                </button>
-                {syncing && <span className="sync-progress" aria-hidden="true" />}
-              </header>
-              <SearchField inputRef={searchInput} value={searchText} onChange={setSearchText} onLeave={leaveSearch} />
-              {checkedMessages.length > 0 && (
-                <div className="selection">
-                  <div className="selection-count">
-                    <strong role="status">{checkedMessages.length} selected</strong>
-                    <button
-                      type="button" className="action" title={`Select all ${messages.length} loaded messages`}
-                      onClick={() => setChecked(new Set(messages.map(({ id }) => id)))}
-                    >
-                      All {messages.length}
-                    </button>
-                    <button type="button" className="action" title="Clear the selection (Esc)" onClick={() => setChecked(NOTHING_CHECKED)}>
-                      Clear
-                    </button>
+    <MailtoContext value={openMailto}>
+      <div className="layout" data-pane={pane}>
+        <Sidebar
+          accounts={accounts.value}
+          folders={folderList}
+          view={area === 'mail' && !isSearching && !isInDrafts ? view : null}
+          drafts={{
+            count: compose.waiting.length, needAttention: compose.waiting.some(needsAttention), isOpen: area === 'mail' && isInDrafts
+          }}
+          isAgentOpen={area === 'agent'}
+          isAgentRunning={runs.value?.some((item) => item.status === 'running') ?? false}
+          now={now}
+          onView={showList}
+          onDrafts={() => showList('drafts')}
+          onSendingSettings={setSettingUp}
+          onAgent={showAgent}
+          onClose={() => setMenuOpen(false)}
+          onAddAccount={() => setAdding(true)}
+          onReconnect={(account) => setReconnecting({ account })}
+          onRemoveAccount={setRemoving}
+        />
+        {area === 'agent' && <AgentPage runs={runs} now={now} onMenu={() => setMenuOpen(true)} onUndo={undoActivity} />}
+        {area === 'mail' && (
+          <>
+            <section className="list-pane" aria-label="Messages" tabIndex={-1}>
+              <div className="list-top">
+                <header className="list-header">
+                  <button type="button" className="icon-button menu-button" aria-label="Show mailboxes" onClick={() => setMenuOpen(true)}>
+                    <Glyph>≡</Glyph>
+                  </button>
+                  <div>
+                    <h1>{title}</h1>
+                    {isInDrafts
+                      ? <p className="muted">Only on {place}</p>
+                      : viewFolder && !isSearching && <p className="muted">{accountsById.get(viewFolder.accountId)?.label}</p>}
                   </div>
-                  <ActionBar
-                    label="Selected messages" messages={checkedMessages} folders={foldersById}
-                    onAction={(action) => void run(checkedMessages, { kind: action })} onMove={() => setMoving(checkedMessages)}
-                  />
+                  <button type="button" className="sync-button write-button" title="Write a mail (c)" onClick={write}>Write</button>
+                  <button
+                    type="button" className="sync-button" aria-label="Sync now" title="Sync now"
+                    aria-busy={syncing} disabled={syncRequested} onClick={() => void sync()}
+                  >
+                    {syncing && <Spinner />}
+                    Sync
+                  </button>
+                  {syncing && <span className="sync-progress" aria-hidden="true" />}
+                </header>
+                <SearchField inputRef={searchInput} value={searchText} onChange={setSearchText} onLeave={leaveSearch} />
+                {checkedMessages.length > 0 && (
+                  <div className="selection">
+                    <div className="selection-count">
+                      <strong role="status">{checkedMessages.length} selected</strong>
+                      <button
+                        type="button" className="action" title={`Select all ${messages.length} loaded messages`}
+                        onClick={() => setChecked(new Set(messages.map(({ id }) => id)))}
+                      >
+                        All {messages.length}
+                      </button>
+                      <button type="button" className="action" title="Clear the selection (Esc)" onClick={() => setChecked(NOTHING_CHECKED)}>
+                        Clear
+                      </button>
+                    </div>
+                    <ActionBar
+                      label="Selected messages" messages={checkedMessages} folders={foldersById}
+                      onAction={(action) => void run(checkedMessages, { kind: action })} onMove={() => setMoving(checkedMessages)}
+                    />
+                  </div>
+                )}
+              </div>
+              {isSearching && (
+                <div className="search-scope">
+                  <label>
+                    <span className="visually-hidden">Search in</span>
+                    <select
+                      value={searchAccount ?? ''}
+                      onChange={(event) => setSearchAccount(event.target.value ? Number(event.target.value) : undefined)}
+                    >
+                      <option value="">All accounts</option>
+                      {accounts.value.map((account) => <option key={account.id} value={account.id}>{account.label}</option>)}
+                    </select>
+                  </label>
+                  <p>{SEARCH_NOTE}</p>
                 </div>
               )}
-            </div>
-            {isSearching && (
-              <div className="search-scope">
-                <label>
-                  <span className="visually-hidden">Search in</span>
-                  <select
-                    value={searchAccount ?? ''}
-                    onChange={(event) => setSearchAccount(event.target.value ? Number(event.target.value) : undefined)}
-                  >
-                    <option value="">All accounts</option>
-                    {accounts.value.map((account) => <option key={account.id} value={account.id}>{account.label}</option>)}
-                  </select>
-                </label>
-                <p>{SEARCH_NOTE}</p>
+              <div className="problems" role="status">
+                {web && !web.connected && (
+                  <Problem text="The connection to your Mamail server is interrupted. Trying again…" />
+                )}
+                {actionError && <Problem text={actionError} onDismiss={() => setActionError(null)} />}
+                {compose.error && <Problem text={`Drafts could not be loaded. ${plainError(compose.error)}`} />}
+                {narrow && !isInDrafts && unsent.length > 0 && compose.news.length === 0 && (
+                  <Problem
+                    text={unsent.length === 1 ? 'One mail was not sent, or may not have been.' : `${unsent.length} mails were not sent, or may not have been.`}
+                    action="Open drafts" onAction={() => showList('drafts')}
+                  />
+                )}
+                {folders.error && <Problem text={`Folders could not be loaded. ${plainError(folders.error)}`} />}
+                {syncError && <Problem text={syncError} onDismiss={() => setSyncError(null)} />}
+                {problems.map((account) => (
+                  <Problem
+                    key={account.id}
+                    action={account.status === 'auth-error' ? reconnectLabel(account) : undefined}
+                    onAction={() => setReconnecting({ account })}
+                    text={
+                      account.status === 'auth-error'
+                        ? `${account.label}: sign-in failed, so new mail is not arriving.${account.lastError ? ` ${plainError(account.lastError)}` : ''}`
+                        : `${account.label}: ${plainError(account.lastError)}`
+                    }
+                  />
+                ))}
               </div>
-            )}
-            <div className="problems" role="status">
-              {web && !web.connected && (
-                <Problem text="The connection to your Mamail server is interrupted. Trying again…" />
-              )}
-              {actionError && <Problem text={actionError} onDismiss={() => setActionError(null)} />}
-              {folders.error && <Problem text={`Folders could not be loaded. ${plainError(folders.error)}`} />}
-              {syncError && <Problem text={syncError} onDismiss={() => setSyncError(null)} />}
-              {problems.map((account) => (
-                <Problem
-                  key={account.id}
-                  action={account.status === 'auth-error' ? reconnectLabel(account) : undefined}
-                  onAction={() => setReconnecting(account)}
-                  text={
-                    account.status === 'auth-error'
-                      ? `${account.label}: sign-in failed, so new mail is not arriving.${account.lastError ? ` ${plainError(account.lastError)}` : ''}`
-                      : `${account.label}: ${plainError(account.lastError)}`
+              {isInDrafts ? (
+                <DraftList
+                  drafts={compose.waiting} openId={composing?.editor.id ?? null} accounts={accountsById} now={now}
+                  onOpen={(draft) => void compose.openDraft(draft.id)}
+                  onDiscard={(draft) => (hasContent(draft) ? setDiscarding(draft) : void settle(api.discardDraft(draft.id)).then(reloadDrafts))}
+                />
+              ) : (
+                <MessageList
+                  state={listState}
+                  selectedId={open?.id ?? null}
+                  checked={checked}
+                  accounts={accountsById}
+                  now={now}
+                  label={title}
+                  emptyText={
+                    isSearching ? `Nothing found for “${searched}”` : firstSync ? 'Downloading your mail for the first time…' : emptyText(view)
                   }
+                  emptyHint={isSearching ? 'Check the spelling or try fewer words. Trash and spam are not searched.' : undefined}
+                  folderNames={isSearching ? folderNames : undefined}
+                  listRef={listElement}
+                  onSelect={openMessage}
+                  onCheck={check}
+                  onLoadMore={list.loadMore}
+                  onRetry={list.retry}
                 />
-              ))}
-            </div>
-            <MessageList
-              state={listState}
-              selectedId={open?.id ?? null}
-              checked={checked}
-              accounts={accountsById}
-              now={now}
-              label={title}
-              emptyText={
-                isSearching ? `Nothing found for “${searched}”` : firstSync ? 'Downloading your mail for the first time…' : emptyText(view)
-              }
-              emptyHint={isSearching ? 'Check the spelling or try fewer words. Trash and spam are not searched.' : undefined}
-              folderNames={isSearching ? folderNames : undefined}
-              listRef={listElement}
-              onSelect={openMessage}
-              onCheck={check}
-              onLoadMore={list.loadMore}
-              onRetry={list.retry}
-            />
-          </section>
-          <ReadingPane
-            detail={detail}
-            accounts={accountsById}
-            onShowShortcuts={() => setShowShortcuts(true)}
-            toolbar={open && (
-              <div className="toolbar">
-                <button type="button" className="action back-button" aria-label="Back to the list" onClick={() => setOpen(null)}>
-                  <Glyph>‹</Glyph>
-                </button>
-                <ActionBar
-                  label="Open message" messages={[open]} folders={foldersById}
-                  onAction={(action) => void run([open], { kind: action })} onMove={() => setMoving([open])}
-                />
-              </div>
+              )}
+            </section>
+            {composing ? (
+              <Composer
+                key={composing.editor.id}
+                editor={composing.editor}
+                accounts={accounts.value}
+                focus={composing.focus}
+                onClose={() => void compose.leave()}
+                onSent={(draft) => {
+                  sentLast.current = true
+                  compose.sent(draft)
+                }}
+                onDiscarded={compose.drop}
+                onAbandon={compose.drop}
+                onSettings={setSettingUp}
+                onSignInAgain={(account) => setReconnecting({ account, toSend: true })}
+                onShowSent={sentFolder && (() => showList({ kind: 'folder', folderId: sentFolder.id }))}
+              />
+            ) : (
+              <ReadingPane
+                detail={detail}
+                accounts={accountsById}
+                onShowShortcuts={() => setShowShortcuts(true)}
+                toolbar={open && (
+                  <div className="toolbar">
+                    <button type="button" className="action back-button" aria-label="Back to the list" onClick={() => setOpen(null)}>
+                      <Glyph>‹</Glyph>
+                    </button>
+                    <ReplyBar canReplyAll={canReplyAll} onReply={reply} />
+                    <ActionBar
+                      label="Open message" messages={[open]} folders={foldersById}
+                      onAction={(action) => void run([open], { kind: action })} onMove={() => setMoving([open])}
+                    />
+                  </div>
+                )}
+              />
             )}
+          </>
+        )}
+        <div className="undo-place" role="status">
+          {undoOffer && (
+            <UndoBar
+              key={undoOffer.activityIds.join()} text={undoOffer.text} title="Undo (z)"
+              onAction={() => void undoLast()} onDismiss={dismissUndo}
+            />
+          )}
+          {compose.news.map(({ key, text, draftId, sticky }) => (
+            <NewsBar
+              key={`news${key}`} id={key} text={text} sticky={sticky} onDismiss={compose.dismiss}
+              onOpen={draftId === null ? undefined : () => void compose.openDraft(draftId)}
+            />
+          ))}
+          {compose.sending.map((draft) => (
+            <SendingBar key={`mail${draft.id}`} draft={draft} onUndo={() => void compose.undoSend(draft.id)} />
+          ))}
+        </div>
+        {addDialog}
+        {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
+        {moving && (
+          <MoveDialog
+            messages={moving}
+            folders={folderList}
+            onClose={() => setMoving(null)}
+            onMove={(folder) => {
+              setMoving(null)
+              void run(moving, { kind: 'move', folderId: folder.id }, { target: folder.name })
+            }}
           />
-        </>
-      )}
-      <div className="undo-place" role="status">
-        {undoOffer && (
-          <UndoBar
-            key={undoOffer.activityIds.join()} text={undoOffer.text} onUndo={() => void undoLast()} onDismiss={dismissUndo}
+        )}
+        {reconnecting && (
+          <ReconnectDialog
+            {...reconnecting}
+            onClose={() => setReconnecting(null)}
+            onDone={() => {
+              setReconnecting(null)
+              reloadAll()
+            }}
+          />
+        )}
+        {settingUp && (
+          <SendingDialog
+            account={settingUp}
+            onClose={() => setSettingUp(null)}
+            onSaved={() => {
+              setSettingUp(null)
+              reloadAccounts()
+            }}
+            onSignInAgain={() => {
+              setSettingUp(null)
+              setReconnecting({ account: settingUp, toSend: true })
+            }}
+          />
+        )}
+        {discarding && (
+          <DiscardDraftDialog
+            draft={discarding}
+            onClose={() => setDiscarding(null)}
+            onDiscarded={() => {
+              setDiscarding(null)
+              reloadDrafts()
+            }}
+          />
+        )}
+        {removing && (
+          <RemoveAccountDialog
+            account={removing}
+            onClose={() => setRemoving(null)}
+            onRemoved={() => {
+              setRemoving(null)
+              reloadAll()
+            }}
           />
         )}
       </div>
-      {addDialog}
-      {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
-      {moving && (
-        <MoveDialog
-          messages={moving}
-          folders={folderList}
-          onClose={() => setMoving(null)}
-          onMove={(folder) => {
-            setMoving(null)
-            void run(moving, { kind: 'move', folderId: folder.id }, { target: folder.name })
-          }}
-        />
-      )}
-      {reconnecting && (
-        <ReconnectDialog
-          account={reconnecting}
-          onClose={() => setReconnecting(null)}
-          onDone={() => {
-            setReconnecting(null)
-            reloadAll()
-          }}
-        />
-      )}
-      {removing && (
-        <RemoveAccountDialog
-          account={removing}
-          onClose={() => setRemoving(null)}
-          onRemoved={() => {
-            setRemoving(null)
-            reloadAll()
-          }}
-        />
-      )}
-    </div>
+    </MailtoContext>
   )
+}
+
+interface NewsBarProps {
+  id: number
+  text: string
+  sticky: boolean
+  onDismiss: (id: number) => void
+  onOpen: (() => void) | undefined
+}
+
+/** Keeps the callback the same, so that the bar's own timer is not started again and again. */
+function NewsBar({ id, text, sticky, onDismiss, onOpen }: NewsBarProps) {
+  const dismiss = useCallback(() => onDismiss(id), [id, onDismiss])
+  return <UndoBar text={text} sticky={sticky} action="Open draft" onAction={onOpen} onDismiss={dismiss} />
 }
 
 /** These take a message to another folder. */

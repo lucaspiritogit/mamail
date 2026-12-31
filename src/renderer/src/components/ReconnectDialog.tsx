@@ -8,6 +8,8 @@ import { usePlace, useWebClient } from './WebGate'
 
 interface ReconnectDialogProps {
   account: Account
+  /** The account works, but Microsoft has not allowed sending yet. */
+  toSend?: boolean
   onClose: () => void
   onDone: () => void
 }
@@ -16,7 +18,7 @@ export const reconnectLabel = (account: Account): string =>
   account.signIn === 'microsoft' ? 'Sign in again' : 'Update password'
 
 /** Gives an account a new login in place, so that its mail does not have to be downloaded again. */
-export function ReconnectDialog({ account, onClose, onDone }: ReconnectDialogProps) {
+export function ReconnectDialog({ account, toSend = false, onClose, onDone }: ReconnectDialogProps) {
   const api = useApi()
   const isWeb = useWebClient() !== null
   const place = usePlace()
@@ -30,6 +32,7 @@ export function ReconnectDialog({ account, onClose, onDone }: ReconnectDialogPro
           onDone={onDone}
           onClose={onClose}
         >
+          {toSend && <p>This account was added when Mamail could only read mail. Microsoft now has to allow sending, too.</p>}
           <p>
             {isWeb
               ? `Mamail shows you a code to enter on Microsoft’s page. There you sign in as ${account.email}.`
@@ -46,7 +49,7 @@ export function ReconnectDialog({ account, onClose, onDone }: ReconnectDialogPro
 
 const USES_APP_PASSWORD = new Set(['gmail', 'yahoo', 'icloud'])
 
-function PasswordForm({ account, onClose, onDone }: ReconnectDialogProps) {
+function PasswordForm({ account, onClose, onDone }: Omit<ReconnectDialogProps, 'toSend'>) {
   const api = useApi()
   const place = usePlace()
   const [password, setPassword] = useState('')

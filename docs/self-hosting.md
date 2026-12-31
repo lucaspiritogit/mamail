@@ -79,7 +79,7 @@ MAMAIL_TRUSTED_PROXY=127.0.0.1
 | `MAMAIL_DATA_DIR` | Folder for the database and the key | `~/.mamail-server` |
 | `MAMAIL_SECRET_KEY` | 32 random bytes in base64 or hex, instead of the key file | |
 | `MAMAIL_TRUSTED_PROXY` | IP addresses or networks of your reverse proxy, separated by commas | |
-| `MAMAIL_ALLOW_PRIVATE_IMAP` | `true` allows mail servers in your own network | `false` |
+| `MAMAIL_ALLOW_PRIVATE_IMAP` | `true` allows mail servers in your own network, for reading and for sending | `false` |
 | `MAMAIL_MS_CLIENT_ID` | Your Microsoft app registration, see below | |
 | `MAMAIL_INSECURE_ALLOW_HTTP` | `true` allows access over a network without HTTPS | `false` |
 
@@ -87,7 +87,7 @@ MAMAIL_TRUSTED_PROXY=127.0.0.1
 
 The data folder (the `data` volume with Docker) contains:
 
-- `mamail.db`: your mail, accounts and settings. The mail is **not encrypted**.
+- `mamail.db`: your mail, drafts, accounts and settings. The mail is **not encrypted**.
 - `secret.key`: the key for the stored mail logins, unless you set `MAMAIL_SECRET_KEY`.
 
 **Whoever has both the database and the key can read your mail logins.** Keep the backup of the key apart from the
@@ -103,6 +103,15 @@ docker compose start
 ```
 
 This archive contains the key as well. Store it encrypted, or take `secret.key` out.
+
+## Sending
+
+A mail waits ten seconds before it leaves, so that you can still cancel it. The server sends it, so you can close the
+browser. If you stop Mamail during these seconds, the mail is not sent and stays in your drafts with a note.
+
+Your server connects to port 465 or 587 of your mail provider. Some hosting companies block these ports until you ask
+them to open them. A reverse proxy must accept requests of 25 MB for attachments; in nginx, add
+`client_max_body_size 25m;`.
 
 ## Update
 
@@ -133,6 +142,10 @@ Without Docker, stop Mamail and run `npm run server -- reset-password`.
 
 Register an app as described in the [README](../README.md#microsoft-sign-in). A server needs one more setting: under
 **Authentication**, turn on **Allow public client flows**. Then set `MAMAIL_MS_CLIENT_ID` and restart.
+
+Sending mail needs the delegated permission `SMTP.Send` in addition to `IMAP.AccessAsUser.All`. An account that you
+added before Mamail could send keeps reading, and asks you to sign in once more before its first mail. Many
+organizations turn off "Authenticated SMTP", and only their administrator can turn it on for a mailbox.
 
 When you add an account, Mamail shows a code to enter on Microsoft's page. Only ever enter a code that you just asked
 for yourself. Some organizations block this kind of sign-in.

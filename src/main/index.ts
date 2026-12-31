@@ -11,6 +11,7 @@ import { createMcpHandler } from '../mcp/handler'
 import { startMcpServer, type McpServer } from '../server/mcp-only'
 import { askForServer } from './connect'
 import { registerIpc } from './ipc'
+import { mayLeave } from './leave'
 import { setMenu } from './menu'
 import { electronSecretBox } from './secret-box'
 import { readMode, saveMode, type Mode } from './settings'
@@ -22,12 +23,30 @@ let window: BrowserWindow | null = null
 let mode: Mode = { kind: 'local' }
 /** Closes the local mail engine. Null in server mode, which has none. */
 let stopLocal: (() => Promise<unknown>) | null = null
+let leaving: Promise<boolean> | null = null
+let stopping = false
 
 const settingsFile = (): string => join(app.getPath('userData'), 'mamail-settings.json')
+
+/** Closes the window once the open draft is safe. False when the user wants to keep it open. */
+function closeWindow(): Promise<boolean> {
+  leaving ??= (async () => {
+    const closing = window
+    if (!closing || closing.isDestroyed()) return true
+    if (!(await mayLeave(closing))) return false
+    if (!closing.isDestroyed()) closing.destroy()
+    return true
+  })().finally(() => (leaving = null))
+  return leaving
+}
 
 function showWindow(): void {
   if (!window || window.isDestroyed()) {
     window = createWindow({ mode, onUnreachable: (failed) => void explainUnreachable(failed) })
+    window.on('close', (event) => {
+      event.preventDefault()
+      void closeWindow()
+    })
     window.on('closed', () => (window = null))
     return
   }
@@ -146,11 +165,20 @@ if (!app.requestSingleInstanceLock()) {
 
   // Close the connections and the database properly, but never keep the user waiting for it.
   app.on('before-quit', (event) => {
+    if (window && !window.isDestroyed()) {
+      event.preventDefault()
+      void closeWindow().then((closed) => {
+        if (closed) app.quit()
+      })
+      return
+    }
+    // Asked again while it is closing: app.exit() below ends it.
+    if (stopping) return event.preventDefault()
     if (!stopLocal) return
     event.preventDefault()
-    const stopping = stopLocal().catch(() => undefined)
-    stopLocal = null
-    void Promise.race([stopping, new Promise((done) => setTimeout(done, SHUTDOWN_TIMEOUT))]).then(() => app.exit())
+    stopping = true
+    const stopped = stopLocal().catch(() => undefined)
+    void Promise.race([stopped, new Promise((done) => setTimeout(done, SHUTDOWN_TIMEOUT))]).then(() => app.exit())
   })
 
   void app

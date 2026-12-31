@@ -5,8 +5,12 @@ import type {
   ActionResult,
   ActivityEntry,
   AddAccountInput,
+  AddDraftAttachmentInput,
   ApplyActionInput,
+  CreateDraftInput,
   DiscoveredSettings,
+  Draft,
+  EmailAddress,
   Folder,
   MailEvent,
   MessageDetail,
@@ -14,9 +18,12 @@ import type {
   MessageQuery,
   MicrosoftSignInInput,
   MicrosoftSignInResult,
+  RemoveDraftAttachmentInput,
+  SaveDraftInput,
   SearchInput,
   SignInAgainInput,
-  UpdatePasswordInput
+  UpdatePasswordInput,
+  UpdateSendingInput
 } from '@shared/types'
 import { MailActions } from './actions'
 import { AccountActions, DEFAULT_ACTION_TIMEOUTS, type ActionTimeouts } from './actions/account-actions'
@@ -26,6 +33,11 @@ import { discoverSettings, type DiscoveryDeps } from './discovery'
 import { MicrosoftAccounts } from './oauth/accounts'
 import { MICROSOFT_ENDPOINTS, SIGN_IN_TIMEOUT, type MicrosoftConfig } from './oauth/config'
 import { NOT_SET_UP } from './oauth/errors'
+import { DEFAULT_SENDING_CONFIG, Outbox, sendingState, type SendingConfig } from './sending'
+import { composeFrom } from './sending/compose'
+import { describeSendFailure } from './sending/errors'
+import { People } from './sending/people'
+import { createSmtpClient, type SmtpClient, type SmtpClientFactory } from './sending/smtp'
 import { AccountSync, DEFAULT_SYNC_CONFIG, type SyncConfig } from './sync/account-sync'
 import { parseBody } from './sync/body'
 import { BodyReader } from './sync/body-reader'
@@ -44,6 +56,9 @@ export interface EngineOptions {
   discovery?: DiscoveryDeps
   /** Replaced in tests only. Deliberately not derived from any user input or stored setting. */
   createClient?: ImapClientFactory
+  /** The same for the connections that send mail. */
+  createSmtp?: SmtpClientFactory
+  sending?: Partial<SendingConfig>
   config?: Partial<SyncConfig>
   actionTimeouts?: Partial<ActionTimeouts>
   eventWindowMs?: number
@@ -66,6 +81,9 @@ export class MailEngine {
   private readonly credentials: Credentials
   private readonly microsoft: MicrosoftAccounts
   private readonly events: EventThrottle
+  private readonly outbox: Outbox
+  private readonly people: People
+  private readonly createSmtp: SmtpClientFactory
   private readonly createClient: ImapClientFactory
   private readonly config: SyncConfig
   private readonly runtimes = new Map<number, Runtime>()
@@ -80,6 +98,16 @@ export class MailEngine {
     this.credentials = new Credentials(options.secretBox, this.store)
     this.events = new EventThrottle(options.onEvent, options.eventWindowMs ?? 400)
     this.createClient = options.createClient ?? createImapClient
+    this.createSmtp = options.createSmtp ?? createSmtpClient
+    this.people = new People(this.store)
+    this.outbox = new Outbox({
+      database: this.database,
+      config: { ...DEFAULT_SENDING_CONFIG, ...options.sending },
+      account: (accountId) => this.store.getAccount(accountId),
+      withSmtp: (account, run) => this.withSmtp(account, run),
+      keepCopy: (account, message, messageIds) => this.keepSentCopy(account, message, messageIds),
+      emit: (event) => this.events.emit(event)
+    })
     this.config = { ...DEFAULT_SYNC_CONFIG, ...options.config }
     this.actions = new MailActions({
       store: this.store,
@@ -98,16 +126,24 @@ export class MailEngine {
       store: this.store,
       credentials: this.credentials,
       createClient: this.createClient,
+      createSmtp: this.createSmtp,
+      onSendingLost: (accountId) => {
+        this.store.setCanSend(accountId, false)
+        this.events.emit({ type: 'accounts-changed' })
+      },
       activate: (accountId) => this.restartAccount(accountId)
     })
   }
 
   start(): void {
+    this.outbox.start()
     for (const account of this.store.listAccounts()) this.startAccount(account)
   }
 
   async stop(): Promise<void> {
     this.stopped = true
+    // First, while everything it needs still works.
+    await this.outbox.stop()
     this.events.close()
     await this.microsoft.stop()
     const runtimes = [...this.runtimes.values()]
@@ -160,6 +196,99 @@ export class MailEngine {
     }
   }
 
+  /** The name and the server that mail of this account is sent with. */
+  async updateSending({ accountId, senderName, smtp }: UpdateSendingInput): Promise<Account> {
+    const account = this.requireAccount(accountId)
+    if (account.signIn === 'microsoft' && smtp) {
+      throw new UserError('Microsoft accounts always use the server of Microsoft for sending.')
+    }
+    if (smtp && JSON.stringify(smtp) !== JSON.stringify(account.smtp)) {
+      const password = await this.credentials.load(accountId)
+      try {
+        const client = await this.createSmtp({ server: smtp, username: account.username, password })
+        await client.verify()
+      } catch (error) {
+        throw new UserError(describeSendFailure(error, { provider: account.provider, email: account.email, personal: false }))
+      }
+      this.requireAccount(accountId)
+    }
+    this.store.saveSending(accountId, senderName, smtp)
+    this.events.emit({ type: 'accounts-changed' })
+    return this.toAccount(this.requireAccount(accountId))
+  }
+
+  private async withSmtp<T>(account: StoredAccount, run: (client: SmtpClient) => Promise<T>): Promise<T> {
+    if (account.signIn === 'microsoft') return this.microsoft.withSmtp(account, run)
+    const password = await this.credentials.load(account.id)
+    return run(await this.createSmtp({ server: account.smtp!, username: account.username, password }))
+  }
+
+  /** The mail is already sent, so whatever goes wrong here is only a warning. */
+  private async keepSentCopy(account: StoredAccount, message: Buffer, messageIds: string[]): Promise<string | null> {
+    const runtime = this.runtimes.get(account.id)
+    this.people.forget()
+    try {
+      const folder = this.store.listFolders().find(({ accountId, role }) => accountId === account.id && role === 'sent')
+      if (account.provider !== 'gmail') {
+        if (!runtime || !folder) {
+          return 'The mail was sent, but Mamail found no Sent folder in this account, so there may be no copy of it.'
+        }
+        await runtime.actions.keepSentCopy(folder, message, messageIds)
+      }
+      return null
+    } catch {
+      return 'The mail was sent, but Mamail could not save a copy in the Sent folder.'
+    } finally {
+      runtime?.sync.syncNow()
+    }
+  }
+
+  listDrafts(): Draft[] {
+    return this.outbox.list()
+  }
+
+  async createDraft(input: CreateDraftInput): Promise<Draft> {
+    if (input.kind === 'new') {
+      const { id: accountId } = this.requireAccount(input.accountId)
+      const empty = { to: '', cc: '', bcc: '', subject: '', text: '', inReplyTo: null, references: [], attachments: [] }
+      return this.outbox.create({ kind: 'new', accountId, ...empty })
+    }
+    const { source, accountId } = await this.downloadSource(input.messageId)
+    const own = this.store.listAccounts().flatMap(({ email, username }) => [email, username])
+    const draft = await composeFrom(input.kind, source, { accountId, own })
+    // The account may have been removed during the download.
+    this.requireAccount(accountId)
+    return this.outbox.create(draft)
+  }
+
+  saveDraft(input: SaveDraftInput): Draft {
+    return this.outbox.save(input)
+  }
+
+  addDraftAttachment(input: AddDraftAttachmentInput): Draft {
+    return this.outbox.addAttachment(input)
+  }
+
+  removeDraftAttachment(input: RemoveDraftAttachmentInput): Draft {
+    return this.outbox.removeAttachment(input)
+  }
+
+  discardDraft(draftId: number): null {
+    return this.outbox.discard(draftId)
+  }
+
+  sendDraft(draftId: number): Draft {
+    return this.outbox.send(draftId)
+  }
+
+  cancelSend(draftId: number): Draft {
+    return this.outbox.cancel(draftId)
+  }
+
+  suggestRecipients(text: string): EmailAddress[] {
+    return this.people.suggest(text)
+  }
+
   async addAccount(input: AddAccountInput): Promise<Account> {
     const key = input.email.toLowerCase()
     if (this.store.hasEmail(input.email) || this.adding.has(key)) {
@@ -201,6 +330,8 @@ export class MailEngine {
     this.microsoft.forget(accountId)
     await Promise.all([runtime?.sync.stop(), runtime?.actions.close()])
     this.store.removeAccount(accountId)
+    this.people.forget()
+    this.events.emit({ type: 'drafts-changed' })
     this.events.emit({ type: 'activity-changed' })
     this.events.emit({ type: 'accounts-changed' })
     this.events.emit({ type: 'folders-changed', accountId })
@@ -258,7 +389,8 @@ export class MailEngine {
     return { ...message, ...body }
   }
 
-  private async downloadBody(messageId: number): Promise<void> {
+  /** The complete message as it is on the server. */
+  private async downloadSource(messageId: number): Promise<{ source: Buffer; accountId: number; snippet: string }> {
     const message = this.store.getMessage(messageId)
     const runtime = message && this.runtimes.get(message.accountId)
     if (!message || !runtime) throw new UserError('This message no longer exists.')
@@ -278,7 +410,11 @@ export class MailEngine {
       runtime.sync.syncNow()
       throw new UserError('This message was moved or deleted on the server.')
     }
+    return { source, accountId: message.accountId, snippet: message.snippet }
+  }
 
+  private async downloadBody(messageId: number): Promise<void> {
+    const { source, accountId, snippet } = await this.downloadSource(messageId)
     let parsed: Awaited<ReturnType<typeof parseBody>>
     try {
       parsed = await parseBody(source)
@@ -286,8 +422,8 @@ export class MailEngine {
       throw new UserError('This message is damaged and cannot be displayed.')
     }
     const saved = this.store.saveBody(messageId, parsed.body, parsed.snippet, parsed.searchText)
-    if (saved && !message.snippet && parsed.snippet) {
-      this.events.emit({ type: 'messages-changed', accountId: message.accountId })
+    if (saved && !snippet && parsed.snippet) {
+      this.events.emit({ type: 'messages-changed', accountId })
     }
   }
 
@@ -375,6 +511,9 @@ export class MailEngine {
       label: account.label,
       provider: account.provider,
       signIn: account.signIn,
+      senderName: account.senderName,
+      sending: sendingState(account),
+      smtp: account.signIn === 'microsoft' ? null : account.smtp,
       color: account.color,
       status: runtime?.status ?? 'idle',
       lastError: runtime?.lastError ?? null,

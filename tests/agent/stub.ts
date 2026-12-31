@@ -43,6 +43,7 @@ export class StubEngine implements AgentMail {
     return [
       {
         id: 1, email: 'me@example.org', label: 'Me', provider: 'generic', signIn: 'password', color: '#fff',
+        senderName: '', sending: 'no-server', smtp: null,
         status: 'idle', lastError: 'secret server detail', lastSyncAt: 1000
       }
     ]

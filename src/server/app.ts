@@ -4,6 +4,7 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import type { BlockList } from 'node:net'
 import { API_METHODS, type ApiMethod, type Result } from '@shared/types'
 import { dispatch, type ApiHandlers } from '../core/api'
+import { MAX_ATTACHMENT_BASE64 } from '../core/validate'
 import { MAX_PASSWORD, MIN_PASSWORD, type OwnerAuth, type Session } from './auth'
 import type { EventHub } from './events'
 import { clientAddress, plainAddress, type LoginLimiter } from './rate-limit'
@@ -11,6 +12,8 @@ import type { StaticFile } from './static'
 
 const KILOBYTE = 1024
 const MAX_API_BODY = 256 * KILOBYTE
+/** For addDraftAttachment only: one file in base64, and its name. */
+const MAX_ATTACHMENT_BODY = MAX_ATTACHMENT_BASE64 + 32 * KILOBYTE
 const MAX_LOGIN_BODY = 8 * KILOBYTE
 const MAX_MCP_BODY = 1024 * KILOBYTE
 
@@ -102,7 +105,9 @@ const sameOriginOnly: MiddlewareHandler<Env> = async (c, next) => {
 }
 
 /** These wait for the user or a mail server. Proxies drop a connection that stays silent for long. */
-const SLOW = new Set<ApiMethod>(['signInWithMicrosoft', 'confirmMicrosoftSignIn', 'signInAgain', 'addAccount', 'updatePassword'])
+const SLOW = new Set<ApiMethod>([
+  'signInWithMicrosoft', 'confirmMicrosoftSignIn', 'signInAgain', 'addAccount', 'updatePassword', 'updateSending', 'createDraft'
+])
 
 /** Sends spaces, which JSON allows before a value, until the result is there. */
 function slowJson(result: Promise<unknown>, intervalMs = 15_000): Response {
@@ -264,7 +269,7 @@ function addOwnerRoutes(app: Hono<Env>, owner: OwnerOptions): void {
     if (!sessionOf(c)) return signedOut(c)
     const method = API_METHODS.find((name) => name === c.req.param('method'))
     if (!method) return failure(c, 404, 'There is nothing here.')
-    const input = await readJson(c, MAX_API_BODY)
+    const input = await readJson(c, method === 'addDraftAttachment' ? MAX_ATTACHMENT_BODY : MAX_API_BODY)
     if (input instanceof Response) return input
     const result = dispatch(handlers, method, input.argument)
     return SLOW.has(method) ? slowJson(result) : c.json(await result)

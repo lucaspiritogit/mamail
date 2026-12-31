@@ -24,6 +24,8 @@ export class SignInCancelled extends Error {}
 
 export const NOT_SET_UP = 'Microsoft sign-in is not set up in this version of Mamail yet.'
 export const SIGN_IN_AGAIN = 'Microsoft needs you to sign in again.'
+export const SIGN_IN_TO_SEND =
+  'Microsoft has not allowed Mamail to send from this account yet. Sign in again to allow it.'
 
 const ADMIN_APPROVAL =
   'Your organization has to approve Mamail before you can use it with this account. Ask your IT administrator to allow it, then sign in again.'

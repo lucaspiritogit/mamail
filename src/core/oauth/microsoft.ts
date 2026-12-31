@@ -1,11 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { MICROSOFT_SCOPES, microsoftIssuer, type MicrosoftConfig } from './config'
+import { microsoftIssuer, REFRESH_SCOPES, SIGN_IN_SCOPES, type MicrosoftConfig, type TokenUse } from './config'
 import {
   describeOAuthError,
   NO_PUBLIC_CLIENT,
   NOT_SET_UP,
   OAuthError,
+  SIGN_IN_TO_SEND,
   SignInCancelled,
   type OAuthErrorAnswer
 } from './errors'
@@ -33,6 +34,8 @@ export interface Identity {
 export interface SignedIn {
   identity: Identity
   tokens: TokenSet & { refreshToken: string }
+  /** False when Microsoft left out the permission to send. Reading works without it. */
+  canSend: boolean
 }
 
 type Json = Record<string, unknown>
@@ -89,9 +92,15 @@ async function request(
 }
 
 async function requestTokens(config: MicrosoftConfig, form: Record<string, string>, signal: AbortSignal): Promise<Json> {
-  const answer = await request(config, config.endpoints.token, { scope: MICROSOFT_SCOPES, ...form }, signal)
+  const answer = await request(config, config.endpoints.token, form, signal)
   if ('refused' in answer) throw describeOAuthError(answer.refused)
   return answer.body
+}
+
+/** An answer that does not name its permissions has all that were asked for (RFC 6749 5.1). */
+const allows = (body: Json, permission: 'IMAP.AccessAsUser.All' | 'SMTP.Send'): boolean => {
+  const scope = asText(body.scope)?.toLowerCase()
+  return !scope || scope.split(/\s+/).some((entry) => entry.endsWith(permission.toLowerCase()))
 }
 
 function toTokens(body: Json): TokenSet {
@@ -108,9 +117,17 @@ function toTokens(body: Json): TokenSet {
 export const refreshTokens = async (
   config: MicrosoftConfig,
   refreshToken: string,
+  use: TokenUse,
   signal: AbortSignal
-): Promise<TokenSet> =>
-  toTokens(await requestTokens(config, { grant_type: 'refresh_token', refresh_token: refreshToken }, signal))
+): Promise<TokenSet> => {
+  const body = await requestTokens(
+    config,
+    { scope: REFRESH_SCOPES[use], grant_type: 'refresh_token', refresh_token: refreshToken },
+    signal
+  )
+  if (use === 'smtp' && !allows(body, 'SMTP.Send')) throw new OAuthError('auth', SIGN_IN_TO_SEND)
+  return toTokens(body)
+}
 
 const isAddress = (value: string | null): value is string =>
   value !== null && value.length <= 320 && /^[^\s@\u0000-\u001f\u007f]+@[^\s@\u0000-\u001f\u007f]+\.[^\s@\u0000-\u001f\u007f]+$/.test(value)
@@ -155,11 +172,10 @@ export interface AuthorizeOptions {
 function toSignedIn(body: Json, config: MicrosoftConfig, nonce: string | null): SignedIn {
   const identity = readIdToken(asText(body.id_token), config.clientId, nonce)
   const tokens = toTokens(body)
-  const scope = asText(body.scope)
-  if (!tokens.refreshToken || (scope && !/IMAP\.AccessAsUser\.All/i.test(scope))) {
+  if (!tokens.refreshToken || !allows(body, 'IMAP.AccessAsUser.All')) {
     throw new OAuthError('server', 'Microsoft did not give Mamail permission to read this mailbox. Try again and accept every permission.')
   }
-  return { identity, tokens: { ...tokens, refreshToken: tokens.refreshToken } }
+  return { identity, tokens: { ...tokens, refreshToken: tokens.refreshToken }, canSend: allows(body, 'SMTP.Send') }
 }
 
 /** Opens Microsoft's sign-in and waits for the user to finish there. */
@@ -192,7 +208,7 @@ async function authorizeWithCode(
       ? new OAuthError('server', NO_PUBLIC_CLIENT)
       : describeOAuthError(refused)
 
-  const started = await request(config, config.endpoints.deviceCode, { scope: MICROSOFT_SCOPES }, signal)
+  const started = await request(config, config.endpoints.deviceCode, { scope: SIGN_IN_SCOPES }, signal)
   if ('refused' in started) throw explain(started.refused)
   const deviceCode = asText(started.body.device_code)
   const userCode = asText(started.body.user_code)
@@ -251,7 +267,7 @@ async function authorizeInBrowser(
       response_type: 'code',
       response_mode: 'query',
       redirect_uri: loopback.redirectUri,
-      scope: MICROSOFT_SCOPES,
+      scope: SIGN_IN_SCOPES,
       state,
       nonce,
       code_challenge: createHash('sha256').update(verifier).digest('base64url'),
@@ -272,6 +288,7 @@ async function authorizeInBrowser(
     const body = await requestTokens(
       config,
       {
+        scope: SIGN_IN_SCOPES,
         grant_type: 'authorization_code',
         code: answer.code!,
         redirect_uri: loopback.redirectUri,

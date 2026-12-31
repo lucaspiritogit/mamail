@@ -25,7 +25,10 @@ export class FakeMicrosoft {
   browser: (url: string) => unknown = (url) => redirect(url, { code: 'the-code' })
   claims: Record<string, unknown> = { preferred_username: 'me@outlook.com', oid: 'user-1' }
   expiresIn = 3600
-  scope = 'https://outlook.office.com/IMAP.AccessAsUser.All'
+  /** What the user has allowed. A refresh for anything else fails, like it does at Microsoft. */
+  scope = 'https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send'
+  /** Access tokens for sending. Shared with FakeSmtp. */
+  readonly smtpTokens = new Set<string>()
   /** Answers instead of the normal token response. */
   override: ((form: URLSearchParams, response: ServerResponse) => void) | null = null
   /** Holds back answers to refresh requests until it resolves. */
@@ -89,10 +92,16 @@ export class FakeMicrosoft {
     if (!valid || form.get('client_id') !== CLIENT_ID || form.has('client_secret')) {
       return FakeMicrosoft.fail(400, 'invalid_grant', 70000)(form, response)
     }
+    const wanted = (form.get('scope') ?? '').split(' ').filter((scope) => scope.startsWith('https://'))
+    if (refresh && !wanted.every((scope) => this.scope.includes(scope))) {
+      return FakeMicrosoft.fail(400, 'invalid_grant', 65001)(form, response)
+    }
+    const granted = refresh ? wanted.join(' ') : this.scope
     this.count++
     this.refreshToken = `refresh-token-${this.count}`
     const accessToken = `access-token-${this.count}`
-    this.accessTokens.add(accessToken)
+    if (!granted.includes('https://') || granted.includes('IMAP.')) this.accessTokens.add(accessToken)
+    if (granted.includes('SMTP.')) this.smtpTokens.add(accessToken)
     const claims = {
       aud: CLIENT_ID,
       iss: `https://login.microsoftonline.com/${TENANT}/v2.0`,
@@ -109,7 +118,7 @@ export class FakeMicrosoft {
         access_token: accessToken,
         refresh_token: this.refreshToken,
         expires_in: this.expiresIn,
-        scope: this.scope,
+        scope: granted,
         id_token: `${encode({ alg: 'RS256' })}.${encode(claims)}.signature`
       })
     )

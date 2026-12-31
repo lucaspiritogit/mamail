@@ -99,7 +99,8 @@ describe('signing in', () => {
       redirect_uri: expect.stringMatching(/^http:\/\/localhost:\d+$/)
     })
     expect(query.scope!.split(' ').sort()).toEqual([
-      'email', 'https://outlook.office.com/IMAP.AccessAsUser.All', 'offline_access', 'openid', 'profile'
+      'email', 'https://outlook.office.com/IMAP.AccessAsUser.All', 'https://outlook.office.com/SMTP.Send',
+      'offline_access', 'openid', 'profile'
     ])
     expect(new Set([query.state, query.nonce, query.code_challenge]).size).toBe(3)
     expect(query.state!.length).toBeGreaterThanOrEqual(43)
@@ -554,7 +555,9 @@ describe('configuration', () => {
       authorize: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
       token: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
       deviceCode: 'https://login.microsoftonline.com/common/oauth2/v2.0/devicecode',
-      imap: { host: 'outlook.office365.com', port: 993, secure: true }
+      imap: { host: 'outlook.office365.com', port: 993, secure: true },
+      smtpPersonal: { host: 'smtp-mail.outlook.com', port: 587, secure: false },
+      smtpWork: { host: 'smtp.office365.com', port: 587, secure: false }
     })
   })
 })

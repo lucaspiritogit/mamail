@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import type { Account, DiscoveredSettings, ServerSettings } from '@shared/types'
+import type { Account, DiscoveredSettings } from '@shared/types'
 import { useApi } from '../api'
 import { plainError, settle } from '../lib/result'
 import { Dialog } from './Dialog'
 import { MicrosoftSignIn } from './MicrosoftSignIn'
 import { SafeLink } from './SafeLink'
+import { ServerFields, SMTP_PORTS, toForm, toSettings, type ServerForm } from './ServerFields'
 import { useWebClient } from './WebGate'
 
 interface AddAccountDialogProps {
@@ -12,26 +13,10 @@ interface AddAccountDialogProps {
   onAdded: (account: Account) => void
 }
 
-interface ServerForm {
-  host: string
-  port: string
-  secure: boolean
-}
-
 type Step = 'email' | 'unsupported' | 'login' | 'microsoft'
 
 const NOTHING_FOUND: DiscoveredSettings = {
   provider: 'generic', signIn: 'password', imap: null, smtp: null, supported: true, hint: null, helpUrl: null
-}
-
-function toForm(settings: ServerSettings | null, defaultPort: number): ServerForm {
-  return settings
-    ? { host: settings.host, port: String(settings.port), secure: settings.secure }
-    : { host: '', port: String(defaultPort), secure: true }
-}
-
-function toSettings(form: ServerForm): ServerSettings {
-  return { host: form.host.trim(), port: Number(form.port), secure: form.secure }
 }
 
 export function AddAccountDialog({ onClose, onAdded }: AddAccountDialogProps) {
@@ -212,8 +197,8 @@ export function AddAccountDialog({ onClose, onAdded }: AddAccountDialogProps) {
           >
             <p>
               {isWeb
-                ? `Mamail shows you a code to enter on Microsoft’s page. There you sign in as ${email.trim()} and allow Mamail to read your mail.`
-                : `Your browser opens a Microsoft page where you sign in as ${email.trim()} and allow Mamail to read your mail.`}
+                ? `Mamail shows you a code to enter on Microsoft’s page. There you sign in as ${email.trim()} and allow Mamail to read and send your mail.`
+                : `Your browser opens a Microsoft page where you sign in as ${email.trim()} and allow Mamail to read and send your mail.`}
               {' '}Mamail never sees your password.
             </p>
             <label className="field">
@@ -253,7 +238,7 @@ export function AddAccountDialog({ onClose, onAdded }: AddAccountDialogProps) {
               </label>
               <ServerFields title="Incoming mail (IMAP)" ports={[993, 143]} required
                 value={imap} disabled={busy} onChange={setImap} />
-              <ServerFields title="Outgoing mail (SMTP, optional)" ports={[465, 587]}
+              <ServerFields title="Outgoing mail (SMTP, optional)" ports={SMTP_PORTS}
                 value={smtp} disabled={busy} onChange={setSmtp} />
             </details>
             {error && <p className="form-error" role="alert">{error}</p>}
@@ -272,50 +257,5 @@ export function AddAccountDialog({ onClose, onAdded }: AddAccountDialogProps) {
         )}
       </div>
     </Dialog>
-  )
-}
-
-interface ServerFieldsProps {
-  title: string
-  /** Usual ports for TLS and for STARTTLS. */
-  ports: [number, number]
-  required?: boolean
-  value: ServerForm
-  disabled: boolean
-  onChange: (value: ServerForm) => void
-}
-
-function ServerFields({ title, ports, required = false, value, disabled, onChange }: ServerFieldsProps) {
-  const setSecure = (secure: boolean): void => {
-    const [from, to] = secure ? [ports[1], ports[0]] : ports
-    onChange({ ...value, secure, port: value.port === String(from) ? String(to) : value.port })
-  }
-  return (
-    <fieldset disabled={disabled}>
-      <legend>{title}</legend>
-      <label className="field">
-        <span>Server</span>
-        <input
-          required={required} autoComplete="off" spellCheck={false} placeholder="mail.example.com"
-          value={value.host} onChange={(event) => onChange({ ...value, host: event.target.value })}
-        />
-      </label>
-      <div className="field-pair">
-        <label className="field">
-          <span>Port</span>
-          <input
-            type="number" min={1} max={65535} required={required || value.host.trim() !== ''}
-            value={value.port} onChange={(event) => onChange({ ...value, port: event.target.value })}
-          />
-        </label>
-        <label className="field">
-          <span>Security</span>
-          <select value={value.secure ? 'tls' : 'starttls'} onChange={(event) => setSecure(event.target.value === 'tls')}>
-            <option value="tls">TLS</option>
-            <option value="starttls">STARTTLS</option>
-          </select>
-        </label>
-      </div>
-    </fieldset>
   )
 }

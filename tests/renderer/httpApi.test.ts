@@ -79,6 +79,30 @@ describe('calls', () => {
     expect(done).toHaveBeenCalledWith({ ok: true, value: { status: 'cancelled' } })
   })
 
+  it('lets a draft outlive its page, but not one that browsers would refuse', async () => {
+    const { api, fetch } = client(() => json({ ok: true, value: null }))
+    const input = { id: 1, accountId: 1, to: '', cc: '', bcc: '', subject: '', text: 'short' }
+    await api.saveDraft(input)
+    await api.saveDraft({ ...input, text: 'ñ'.repeat(40_000) })
+    await api.sendDraft(1)
+    expect(fetch.mock.calls.map(([, init]) => init!.keepalive)).toEqual([true, undefined, undefined])
+  })
+
+  it('saves in the usual way when the browser refuses to keep the request alive', async () => {
+    const { api, fetch } = client(() => json({ ok: true, value: 'saved' }))
+    fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    expect(await api.saveDraft({ id: 1, accountId: 1, to: '', cc: '', bcc: '', subject: '', text: '' })).toEqual({ ok: true, value: 'saved' })
+    expect(fetch.mock.calls.map(([, init]) => init!.keepalive)).toEqual([true, undefined])
+  })
+
+  it('explains an upload that was too large or too slow', async () => {
+    const input = { draftId: 1, filename: 'a', mimeType: 'text/plain', data: 'YQ==' }
+    for (const [status, text] of [[413, 'too large'], [408, 'too slow']] as const) {
+      const result = await client(() => new Response('<html>', { status })).api.addDraftAttachment(input)
+      expect(result).toEqual({ ok: false, error: expect.stringContaining(text) })
+    }
+  })
+
   it('opens only web and mail links, and never asks the server to', async () => {
     const { api, fetch, openLink } = client(() => json({ ok: true, value: null }))
     await api.openExternal('https://a.test/x')

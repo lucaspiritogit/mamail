@@ -5,12 +5,13 @@ Use it as a desktop app that keeps everything on your computer, or host it yours
 
 ![Mamail in dark mode](docs/screenshot-dark.png)
 
-> **Early version.** Mamail reads and organizes mail, but cannot send any yet. Try it on unimportant mail first.
+> **Early version.** Sending is new. Try Mamail on unimportant mail first.
 > It is developed and tested on Windows; other systems are untested.
 
 ## Features
 
 - One combined inbox, plus unread and starred views and every folder of each account
+- Write, reply and forward in plain text, with attachments, drafts that save themselves, and a few seconds to cancel
 - Mark, star, archive, move and trash, with undo, and search
 - Desktop app and self-hosted web client from the same code
 - Agents: a briefing, a tidy inbox or an answer from the Claude Code you already use, or connect any MCP client
@@ -20,7 +21,10 @@ Use it as a desktop app that keeps everything on your computer, or host it yours
 - Remote images blocked until you allow them
 - Light and dark themes
 
-Not there yet: sending, opening attachments and an installer.
+Not there yet: opening attachments, writing formatted (HTML) mail, drafts in the mail server's own Drafts folder, and an
+installer.
+
+![Writing a reply in Mamail](docs/compose.png)
 
 ## Run it
 
@@ -64,11 +68,16 @@ Microsoft requires a registered app, so each build brings its own:
    app for **any Entra ID tenant and personal Microsoft accounts**.
 2. Under **Authentication**, add the platform **Mobile and desktop applications** with the redirect URI
    `http://localhost`.
-3. Only for a self-hosted server: under **Authentication**, turn on **Allow public client flows**.
-4. Copy `.env.example` to `.env`, enter the **Application (client) ID**, and run `npm start` again. There is no client secret.
+3. Under **API permissions**, add the delegated permissions `IMAP.AccessAsUser.All` for reading and `SMTP.Send` for
+   sending.
+4. Only for a self-hosted server: under **Authentication**, turn on **Allow public client flows**.
+5. Copy `.env.example` to `.env`, enter the **Application (client) ID**, and run `npm start` again. There is no client secret.
 
 For Outlook.com, also turn on **Settings > Mail > Forwarding and IMAP > Let devices and apps use IMAP**. Work and
 school accounts may need approval from an administrator.
+
+Microsoft accounts that you added before Mamail could send have to sign in once more. Until then they only receive;
+Mamail tells you when you write from one.
 
 ## Privacy
 

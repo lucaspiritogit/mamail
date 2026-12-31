@@ -13,7 +13,11 @@ interface WebClient {
   logOut: () => Promise<string | null>
   /** False while live updates are interrupted. */
   connected: boolean
+  /** The guard runs before logging out. It returns why that has to wait, or null. */
+  beforeLogOut: (guard: LogOutGuard) => () => void
 }
+
+type LogOutGuard = () => Promise<string | null>
 
 const WebClientContext = createContext<WebClient | null>(null)
 
@@ -35,6 +39,11 @@ export function WebGate({ session, children }: WebGateProps) {
   const [state, setState] = useState<State>({ step: 'checking' })
   const [opened, setOpened] = useState(false)
   const [connected, setConnected] = useState(true)
+  const guards = useRef(new Set<LogOutGuard>())
+  const beforeLogOut = useCallback((guard: LogOutGuard) => {
+    guards.current.add(guard)
+    return () => void guards.current.delete(guard)
+  }, [])
 
   const show = useCallback((step: SessionState): void => {
     setState({ step })
@@ -52,6 +61,10 @@ export function WebGate({ session, children }: WebGateProps) {
   useEffect(() => session.onConnection(setConnected), [session])
 
   const logOut = useCallback(async (): Promise<string | null> => {
+    for (const guard of [...guards.current]) {
+      const problem = await guard()
+      if (problem) return problem
+    }
     const result = await settle(session.logout())
     if (!result.ok) return plainError(result.error)
     // Unlike a login that ran out, this takes the mail off the screen and out of memory.
@@ -63,7 +76,7 @@ export function WebGate({ session, children }: WebGateProps) {
   const locked = opened && state.step !== 'ready'
   return (
     <>
-      {opened && <WebClientContext value={{ logOut, connected }}>{children}</WebClientContext>}
+      {opened && <WebClientContext value={{ logOut, connected, beforeLogOut }}>{children}</WebClientContext>}
       {state.step === 'checking' && !opened && (
         <div className="screen" role="status">
           <Spinner className="delayed" />

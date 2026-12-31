@@ -1,16 +1,22 @@
-import type {
-  AddAccountInput,
-  ApplyActionInput,
-  MessageAction,
-  MessageCursor,
-  MessageQuery,
-  MessageView,
-  MicrosoftSignInInput,
-  ProviderId,
-  SearchInput,
-  ServerSettings,
-  SignInAgainInput,
-  UpdatePasswordInput
+import {
+  MAX_ATTACHMENT_BYTES,
+  type AddAccountInput,
+  type AddDraftAttachmentInput,
+  type ApplyActionInput,
+  type CreateDraftInput,
+  type MessageAction,
+  type MessageCursor,
+  type MessageQuery,
+  type MessageView,
+  type MicrosoftSignInInput,
+  type ProviderId,
+  type RemoveDraftAttachmentInput,
+  type SaveDraftInput,
+  type SearchInput,
+  type ServerSettings,
+  type SignInAgainInput,
+  type UpdatePasswordInput,
+  type UpdateSendingInput
 } from '@shared/types'
 import { normalizeHostname } from './hostname'
 import { UserError } from './user-error'
@@ -18,6 +24,9 @@ import { UserError } from './user-error'
 const PROVIDERS: ProviderId[] = ['gmail', 'hostinger', 'titan', 'yahoo', 'icloud', 'outlook', 'generic']
 const MAX_PAGE = 500
 const MAX_ACTION_MESSAGES = 200
+/** The texts of a draft together, as they travel to a server. Has to stay below MAX_API_BODY in src/server/app.ts. */
+export const MAX_DRAFT_BYTES = 240 * 1024
+export const MAX_ATTACHMENT_BASE64 = Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4
 /** Control characters have no place in any of these values and could be used to inject commands. */
 const CONTROL = /[\u0000-\u001f\u007f]/
 
@@ -182,6 +191,75 @@ export function applyActionInput(value: unknown): ApplyActionInput {
   return {
     messageIds: [...new Set(messageIds.map((entry) => id(entry, 'message')))],
     action: action(input.action)
+  }
+}
+
+export function createDraftInput(value: unknown): CreateDraftInput {
+  const input = object(value, 'draft')
+  switch (input.kind) {
+    case 'new':
+      return { kind: 'new', accountId: id(input.accountId, 'account') }
+    case 'reply':
+    case 'reply-all':
+    case 'forward':
+      return { kind: input.kind, messageId: id(input.messageId, 'message') }
+    default:
+      throw invalid('draft')
+  }
+}
+
+export function saveDraftInput(value: unknown): SaveDraftInput {
+  const input = object(value, 'draft')
+  const typed = (field: 'to' | 'cc' | 'bcc' | 'subject' | 'text'): string => {
+    const entry = input[field]
+    if (typeof entry !== 'string') throw invalid('draft')
+    return entry
+  }
+  // Pasted text brings control characters along. They are dropped, so that saving never fails because of them.
+  const line = (field: 'to' | 'cc' | 'bcc' | 'subject', lineBreak: string): string =>
+    typed(field).replace(/[\r\n]+/g, lineBreak).replace(/[\u0000-\u001f\u007f]/g, ' ')
+  const texts = {
+    to: line('to', ', '),
+    cc: line('cc', ', '),
+    bcc: line('bcc', ', '),
+    subject: line('subject', ' '),
+    text: typed('text').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '')
+  }
+  if (Buffer.byteLength(JSON.stringify(texts)) > MAX_DRAFT_BYTES) {
+    throw new UserError('This mail is too long to save. Shorten the text, or send it as an attachment.')
+  }
+  if (texts.subject.length > 1000) throw new UserError('This subject is too long. Shorten it.')
+  return { id: id(input.id, 'draft'), accountId: id(input.accountId, 'account'), ...texts }
+}
+
+export function addDraftAttachmentInput(value: unknown): AddDraftAttachmentInput {
+  const input = object(value, 'attachment')
+  const { filename, mimeType, data } = input
+  if (typeof filename !== 'string' || filename.length > 4096) throw invalid('attachment name')
+  if (typeof mimeType !== 'string' || mimeType.length > 1024) throw invalid('attachment type')
+  if (typeof data !== 'string') throw invalid('attachment')
+  if (data.length > MAX_ATTACHMENT_BASE64) {
+    throw new UserError(`This file is too large. All attachments together can have ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB.`)
+  }
+  return { draftId: id(input.draftId, 'draft'), filename, mimeType, data }
+}
+
+export function removeDraftAttachmentInput(value: unknown): RemoveDraftAttachmentInput {
+  const input = object(value, 'attachment')
+  return { draftId: id(input.draftId, 'draft'), attachmentId: id(input.attachmentId, 'attachment') }
+}
+
+export function recipientText(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 1000) throw invalid('search text')
+  return value
+}
+
+export function updateSendingInput(value: unknown): UpdateSendingInput {
+  const input = object(value, 'sending')
+  return {
+    accountId: id(input.accountId, 'account'),
+    senderName: text(input.senderName, 'name', 100).trim(),
+    smtp: input.smtp === null ? null : server(input.smtp, 'SMTP')
   }
 }
 

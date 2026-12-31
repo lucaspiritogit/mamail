@@ -28,11 +28,17 @@ export interface StoredAccount {
   color: string
   imap: ServerSettings
   smtp: ServerSettings | null
+  /** The name that recipients see. */
+  senderName: string
+  /** Microsoft only: the sign-in allows sending. Password accounts need an SMTP server instead. */
+  canSend: boolean
   lastSyncAt: number | null
 }
 
-export type NewAccount = Omit<StoredAccount, 'id' | 'color' | 'lastSyncAt' | 'signIn' | 'microsoftId'> &
-  Partial<Pick<StoredAccount, 'signIn' | 'microsoftId'>>
+type OptionalColumn = 'signIn' | 'microsoftId' | 'senderName' | 'canSend'
+
+export type NewAccount = Omit<StoredAccount, 'id' | 'color' | 'lastSyncAt' | OptionalColumn> &
+  Partial<Pick<StoredAccount, OptionalColumn>>
 
 export interface FolderState {
   id: number
@@ -256,7 +262,7 @@ export class MailStore {
       const color = COLORS.reduce((best, next) => ((used.get(next) ?? 0) < (used.get(best) ?? 0) ? next : best))
       const { lastInsertRowid } = this.sql(
         `INSERT INTO accounts (email, label, username, provider, sign_in, microsoft_id, color, imap_json, smtp_json,
-           created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           sender_name, can_send, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         input.email,
         input.label,
@@ -267,6 +273,8 @@ export class MailStore {
         color,
         JSON.stringify(input.imap),
         input.smtp ? JSON.stringify(input.smtp) : null,
+        input.senderName ?? '',
+        input.canSend ? 1 : 0,
         Date.now()
       )
       this.saveSecret(Number(lastInsertRowid), secret)
@@ -278,12 +286,13 @@ export class MailStore {
   listAccounts(): StoredAccount[] {
     const rows = this.sql(
       `SELECT id, email, label, username, provider, sign_in AS signIn, microsoft_id AS microsoftId, color, imap_json AS imap, smtp_json AS smtp,
-         last_sync_at AS lastSyncAt FROM accounts ORDER BY id`
-    ).all() as (Omit<StoredAccount, 'imap' | 'smtp'> & { imap: string; smtp: string | null })[]
+         sender_name AS senderName, can_send AS canSend, last_sync_at AS lastSyncAt FROM accounts ORDER BY id`
+    ).all() as (Omit<StoredAccount, 'imap' | 'smtp' | 'canSend'> & { imap: string; smtp: string | null; canSend: number })[]
     return rows.map((row) => ({
       ...row,
       imap: JSON.parse(row.imap) as ServerSettings,
-      smtp: row.smtp ? (JSON.parse(row.smtp) as ServerSettings) : null
+      smtp: row.smtp ? (JSON.parse(row.smtp) as ServerSettings) : null,
+      canSend: row.canSend === 1
     }))
   }
 
@@ -322,11 +331,24 @@ export class MailStore {
   }
 
   /** After a new sign-in, which may use a different name for the same mailbox. */
-  saveLogin(accountId: number, username: string, secret: Buffer): void {
+  saveLogin(accountId: number, username: string, canSend: boolean, secret: Buffer): void {
     this.db.transaction(() => {
       this.sql('UPDATE accounts SET username = ? WHERE id = ?').run(username, accountId)
+      this.setCanSend(accountId, canSend)
       this.saveSecret(accountId, secret)
     })()
+  }
+
+  setCanSend(accountId: number, canSend: boolean): void {
+    this.sql('UPDATE accounts SET can_send = ? WHERE id = ?').run(canSend ? 1 : 0, accountId)
+  }
+
+  saveSending(accountId: number, senderName: string, smtp: ServerSettings | null): void {
+    this.sql('UPDATE accounts SET sender_name = ?, smtp_json = ? WHERE id = ?').run(
+      senderName,
+      smtp ? JSON.stringify(smtp) : null,
+      accountId
+    )
   }
 
   // Folders
@@ -713,6 +735,41 @@ export class MailStore {
     const last = messages[messages.length - 1]
     return { messages, next: ids.length > input.limit && last ? { date: last.date, id: last.id } : null }
   }
+
+  // People
+
+  /** Everybody who sent mail, by address and name. Answered from an index alone. */
+  senders(): { address: string; name: string; count: number; last: number }[] {
+    return this.sql(
+      `SELECT from_address AS address, from_name AS name, COUNT(*) AS count, MAX(date) AS last
+       FROM messages GROUP BY from_address, from_name`
+    ).all() as { address: string; name: string; count: number; last: number }[]
+  }
+
+  /** Senders of mail that is in junk or trash. */
+  unwantedSenders(): { address: string; count: number }[] {
+    return this.sql(
+      `SELECT m.from_address AS address, COUNT(DISTINCT m.id) AS count
+       FROM folders f CROSS JOIN message_locations l ON l.folder_id = f.id CROSS JOIN messages m ON m.id = l.message_id
+       WHERE f.role IN ('junk', 'trash') GROUP BY m.from_address`
+    ).all() as { address: string; count: number }[]
+  }
+
+  /** Recipients of the newest sent mail, newest first. */
+  sentRecipients(limit: number): { to: EmailAddress[]; cc: EmailAddress[]; date: number }[] {
+    const rows = this.sql(
+      `SELECT m.to_json AS toJson, m.cc_json AS ccJson, m.date
+       FROM folders f CROSS JOIN message_locations l ON l.folder_id = f.id CROSS JOIN messages m ON m.id = l.message_id
+       WHERE f.role = 'sent' ORDER BY l.date DESC LIMIT ?`
+    ).all(limit) as { toJson: string; ccJson: string; date: number }[]
+    return rows.map(({ toJson, ccJson, date }) => ({
+      to: JSON.parse(toJson) as EmailAddress[],
+      cc: JSON.parse(ccJson) as EmailAddress[],
+      date
+    }))
+  }
+
+  // Bodies
 
   getBody(messageId: number): StoredBody | null {
     const row = this.sql('SELECT html, text, attachments_json AS attachments FROM bodies WHERE message_id = ?').get(

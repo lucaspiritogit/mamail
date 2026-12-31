@@ -4,16 +4,22 @@ import type { ApiHandlers } from './api'
 import type { MailEngine } from './engine'
 import {
   addAccountInput,
+  addDraftAttachmentInput,
   applyActionInput,
+  createDraftInput,
   email,
   externalUrl,
   id,
   messageQuery,
   microsoftSignInInput,
   optionalId,
+  recipientText,
+  removeDraftAttachmentInput,
+  saveDraftInput,
   searchInput,
   signInAgainInput,
-  updatePasswordInput
+  updatePasswordInput,
+  updateSendingInput
 } from './validate'
 
 export interface HandlerDeps {
@@ -36,6 +42,16 @@ export interface HandlerDeps {
     | 'undoAction'
     | 'listActivity'
     | 'searchMessages'
+    | 'listDrafts'
+    | 'createDraft'
+    | 'saveDraft'
+    | 'addDraftAttachment'
+    | 'removeDraftAttachment'
+    | 'discardDraft'
+    | 'sendDraft'
+    | 'cancelSend'
+    | 'suggestRecipients'
+    | 'updateSending'
   >
   /** Validates its own arguments. */
   agents: Pick<
@@ -67,6 +83,16 @@ export function createHandlers({ engine, agents, openExternal }: HandlerDeps): A
     undoAction: (value): Promise<ActionResult> => engine.undoAction(id(value), user),
     listActivity: (): ActivityEntry[] => engine.listActivity(),
     searchMessages: (value): MessagePage => engine.searchMessages(searchInput(value)),
+    listDrafts: () => engine.listDrafts(),
+    createDraft: (value) => engine.createDraft(createDraftInput(value)),
+    saveDraft: (value) => engine.saveDraft(saveDraftInput(value)),
+    addDraftAttachment: (value) => engine.addDraftAttachment(addDraftAttachmentInput(value)),
+    removeDraftAttachment: (value) => engine.removeDraftAttachment(removeDraftAttachmentInput(value)),
+    discardDraft: (value) => engine.discardDraft(id(value)),
+    sendDraft: (value) => engine.sendDraft(id(value)),
+    cancelSend: (value) => engine.cancelSend(id(value)),
+    suggestRecipients: (value) => engine.suggestRecipients(recipientText(value)),
+    updateSending: (value) => engine.updateSending(updateSendingInput(value)),
     listAgentConnections: () => agents.listConnections(),
     createAgentConnection: (value) => agents.createConnection(value),
     revokeAgentConnection: async (value) => {

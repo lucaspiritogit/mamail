@@ -26,8 +26,21 @@ const engine = {
   applyAction: vi.fn(),
   undoAction: vi.fn(),
   listActivity: vi.fn(() => []),
-  searchMessages: vi.fn()
+  searchMessages: vi.fn(),
+  listDrafts: vi.fn(() => []),
+  createDraft: vi.fn(),
+  saveDraft: vi.fn(),
+  addDraftAttachment: vi.fn(),
+  removeDraftAttachment: vi.fn(),
+  discardDraft: vi.fn(),
+  sendDraft: vi.fn(),
+  cancelSend: vi.fn(),
+  suggestRecipients: vi.fn(() => []),
+  updateSending: vi.fn()
 }
+
+const draft = { id: 1, accountId: 1, to: '', cc: '', bcc: '', subject: '', text: '' }
+const file = { draftId: 1, filename: 'a.txt', mimeType: 'text/plain', data: 'aGk=' }
 const agents = {
   listConnections: vi.fn(() => []),
   createConnection: vi.fn(),
@@ -106,6 +119,27 @@ it.each([
   ['applyAction', { messageIds: [1], action: { kind: 'delete' } }],
   ['applyAction', { messageIds: [1], action: { kind: 'move' } }],
   ['searchMessages', { text: 'a', limit: 0 }],
+  ['createDraft', undefined],
+  ['createDraft', { kind: 'new' }],
+  ['createDraft', { kind: 'reply', messageId: '1' }],
+  ['createDraft', { kind: 'send', messageId: 1 }],
+  ['saveDraft', { ...draft, id: 0 }],
+  ['saveDraft', { ...draft, accountId: undefined }],
+  ['saveDraft', { ...draft, to: ['a@example.org'] }],
+  ['saveDraft', { ...draft, subject: 'x'.repeat(1001) }],
+  ['saveDraft', { ...draft, text: 'x'.repeat(241 * 1024) }],
+  ['addDraftAttachment', { ...file, data: 5 }],
+  ['addDraftAttachment', { ...file, filename: undefined }],
+  ['addDraftAttachment', { ...file, data: 'A'.repeat(24 * 1024 * 1024 + 4) }],
+  ['removeDraftAttachment', { draftId: 1 }],
+  ['discardDraft', '1'],
+  ['sendDraft', { id: 1 }],
+  ['cancelSend', undefined],
+  ['suggestRecipients', 1],
+  ['updateSending', { accountId: 1, senderName: 'x'.repeat(101), smtp: null }],
+  ['updateSending', { accountId: 1, senderName: 'a\r\nBcc: b@example.org', smtp: null }],
+  ['updateSending', { accountId: 1, senderName: 'a' }],
+  ['updateSending', { accountId: 1, senderName: 'a', smtp: { host: 'smtp.example.org', port: 0, secure: true } }],
   ['openExternal', 'file:///C:/Windows/System32/calc.exe'],
   ['openExternal', 'javascript:alert(1)'],
   ['openExternal', 'ms-settings:about']
@@ -125,6 +159,17 @@ it('passes on only the known fields', async () => {
   expect(engine.signInAgain).toHaveBeenCalledWith({ accountId: 1, chooseAccount: true })
   await call('updatePassword', { accountId: 1, password: 'new', imap: valid.imap })
   expect(engine.updatePassword).toHaveBeenCalledWith({ accountId: 1, password: 'new' })
+  await call('saveDraft', { ...draft, status: 'sending', sendAt: 1, attachments: [] })
+  expect(engine.saveDraft).toHaveBeenCalledWith(draft)
+  await call('addDraftAttachment', { ...file, path: 'C:\\secret.txt' })
+  expect(engine.addDraftAttachment).toHaveBeenCalledWith(file)
+})
+
+it('takes pasted recipients and text without control characters', async () => {
+  await call('saveDraft', { ...draft, to: 'a@example.org\r\nb@example.org', subject: 'a\r\nBcc: x', text: 'a\r\nb\u0000\tc' })
+  expect(engine.saveDraft).toHaveBeenCalledWith({
+    ...draft, to: 'a@example.org, b@example.org', subject: 'a Bcc: x', text: 'a\nb\tc'
+  })
 })
 
 it('opens web and mail links', async () => {

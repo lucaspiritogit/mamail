@@ -12,6 +12,8 @@ export class EventThrottle {
 
   emit(event: MailEvent): void {
     if (this.closed) return
+    // Each of these is about a different mail, so none may be folded into another.
+    if (event.type === 'mail-sent') return this.send(event)
     const key = 'accountId' in event ? `${event.type}:${event.accountId}` : event.type
     const waiting = this.pending.get(key)
     if (waiting) {

@@ -29,7 +29,7 @@ export function RemoveAccountDialog({ account, onClose, onRemoved }: RemoveAccou
   return (
     <Dialog title={`Remove ${account.label}?`} onClose={() => !busy && onClose()}>
       <p>
-        This removes {account.email} and its downloaded messages from {place}.
+        This removes {account.email}, its downloaded messages and its drafts from {place}.
         Mail on the server is not affected, and you can add the account again later.
       </p>
       {error && <p className="form-error" role="alert">{error}</p>}

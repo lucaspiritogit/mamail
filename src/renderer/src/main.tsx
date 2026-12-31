@@ -5,6 +5,7 @@ import { App } from './App'
 import { ApiContext } from './api'
 import { WebGate } from './components/WebGate'
 import { installDither } from './lib/dither'
+import { blockFileDrops } from './lib/fileDrop'
 import { createHttpClient, type WebSession } from './lib/httpApi'
 import './styles.css'
 
@@ -29,6 +30,7 @@ async function findClient(): Promise<Client | null> {
 }
 
 installDither()
+blockFileDrops()
 
 const root = createRoot(document.getElementById('root')!)
 void findClient().then((client) => {

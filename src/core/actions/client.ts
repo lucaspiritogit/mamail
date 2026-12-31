@@ -1,4 +1,5 @@
 import type { ImapFlow } from 'imapflow'
+import type { FolderRole } from '@shared/types'
 import type { ReadOnlyImapClient } from '../sync/client'
 import { uidSet } from '../sync/fetch'
 
@@ -12,8 +13,8 @@ export interface MoveReceipt {
 
 /**
  * The only way Mamail changes mail on a server. It is a small object of its own and not the imapflow
- * client, so that EXPUNGE, delete, append, copy or CLOSE (which expunges too) are out of reach at run
- * time as well. Only src/core/actions may use it.
+ * client, so that EXPUNGE, delete, copy or CLOSE (which expunges too) are out of reach at run time as
+ * well. Adding a message works in the Sent folder only. Only src/core/actions may use it.
  */
 export interface WritingImapClient {
   readonly usable: boolean
@@ -31,9 +32,14 @@ export interface WritingImapClient {
   removeFlag(uids: number[], flag: WritableFlag): Promise<void>
   /** Resolves with null when the server does not say where the messages went. */
   move(uids: number[], path: string): Promise<MoveReceipt | null>
+  /** Keeps the copy of a mail that was just sent, marked as read. Refuses every folder but Sent. */
+  appendSentCopy(folder: { path: string; role: FolderRole }, message: Buffer): Promise<void>
 }
 
-type Writable = Pick<ImapFlow, 'messageFlagsAdd' | 'messageFlagsRemove' | 'messageMove'> & {
+/** A slow connection still uploads this many bytes per millisecond. */
+const UPLOAD_RATE = 50
+
+type Writable = Pick<ImapFlow, 'messageFlagsAdd' | 'messageFlagsRemove' | 'messageMove' | 'append'> & {
   mailboxOpen(path: string, options: { readOnly: boolean }): ReturnType<ImapFlow['mailboxOpen']>
 }
 
@@ -48,13 +54,13 @@ export function toWritingClient(client: ReadOnlyImapClient, timeoutMs: number): 
   const writable = client as unknown as Writable
 
   /** Somebody is waiting for this, so a silent server is given up on early. */
-  const limited = async <T>(command: Promise<T>): Promise<T> => {
+  const limited = async <T>(command: Promise<T>, extraMs = 0): Promise<T> => {
     let timer: NodeJS.Timeout | undefined
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         client.close()
         reject(Object.assign(new Error('Timed out'), { code: 'ETIMEDOUT' }))
-      }, timeoutMs)
+      }, timeoutMs + extraMs)
     })
     try {
       return await Promise.race([command, timeout])
@@ -106,6 +112,10 @@ export function toWritingClient(client: ReadOnlyImapClient, timeoutMs: number): 
       if (!client.capabilities.has('MOVE')) throw new MoveUnsupportedError()
       const { uidMap, uidValidity } = confirmed(await limited(writable.messageMove(range(uids), path, { uid: true })))
       return uidMap && uidValidity ? { uidValidity: String(uidValidity), uids: uidMap } : null
+    },
+    async appendSentCopy({ path, role }, message) {
+      if (role !== 'sent') throw new Error('Not the Sent folder')
+      confirmed(await limited(writable.append(path, message, ['\\Seen']), message.length / UPLOAD_RATE))
     }
   }
 }

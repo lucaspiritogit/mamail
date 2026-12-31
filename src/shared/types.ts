@@ -290,7 +290,7 @@ export interface Draft {
   updatedAt: number
   /**
    * 'queued' waits for sendAt and can still be cancelled. 'sending' cannot.
-   * 'unconfirmed': the connection broke at the end, so the mail may or may not have been sent. Never sent again by itself.
+   * 'unconfirmed': the connection broke at the end, so the mail may or may not have been sent. Never sent again by itself. Editing does not end this.
    */
   status: 'editing' | 'queued' | 'sending' | 'unconfirmed'
   sendAt: number | null
@@ -422,3 +422,5 @@ export const API_METHODS = [
 
 export const ipcChannel = (method: ApiMethod): string => `mamail:${method}`
 export const IPC_EVENT = 'mamail:event'
+/** The desktop app sends this to the page before it closes. The page adds promises to detail: false = not saved. */
+export const LEAVE_EVENT = 'mamail:leave'

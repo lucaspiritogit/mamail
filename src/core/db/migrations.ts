@@ -112,7 +112,6 @@ const MIGRATIONS: string[] = [
   ALTER TABLE accounts ADD COLUMN microsoft_id TEXT;
   CREATE UNIQUE INDEX accounts_microsoft_id ON accounts (microsoft_id) WHERE microsoft_id IS NOT NULL;
   `,
-  // Version 3 is not released yet and may still change on the client-server branch.
   `
   CREATE TABLE activity (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -160,6 +159,43 @@ const MIGRATIONS: string[] = [
     last_used_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL
   ) WITHOUT ROWID;
+  `,
+  `
+  ALTER TABLE accounts ADD COLUMN sender_name TEXT NOT NULL DEFAULT '';
+  -- Microsoft only: the sign-in allows sending. Accounts from before this version allowed only reading.
+  ALTER TABLE accounts ADD COLUMN can_send INTEGER NOT NULL DEFAULT 0;
+
+  CREATE TABLE drafts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    recipients_to TEXT NOT NULL,
+    recipients_cc TEXT NOT NULL,
+    recipients_bcc TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    text TEXT NOT NULL,
+    -- Message-IDs that tie a reply to its conversation. The second is a list, oldest first.
+    in_reply_to TEXT,
+    reply_references TEXT,
+    updated_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'editing',
+    send_at INTEGER,
+    error TEXT
+  );
+  CREATE INDEX drafts_account ON drafts (account_id);
+
+  CREATE TABLE draft_attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    draft_id INTEGER NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    data BLOB NOT NULL
+  );
+  CREATE INDEX draft_attachments_draft ON draft_attachments (draft_id);
+
+  -- Lets the suggestions for recipients group every sender without reading the messages themselves.
+  CREATE INDEX messages_sender ON messages (from_address, from_name, date);
   `
 ]
 

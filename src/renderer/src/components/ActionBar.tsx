@@ -23,6 +23,24 @@ export function possibleActions(messages: MessageSummary[], folders: Map<number,
   }
 }
 
+interface ReplyBarProps {
+  /** Whether replying to all reaches more people than replying. */
+  canReplyAll: boolean
+  onReply: (kind: 'reply' | 'reply-all' | 'forward') => void
+}
+
+export function ReplyBar({ canReplyAll, onReply }: ReplyBarProps) {
+  return (
+    <div className="actions" role="group" aria-label="Answer">
+      <button type="button" className="action" title="Reply (r)" onClick={() => onReply('reply')}>Reply</button>
+      {canReplyAll && (
+        <button type="button" className="action" title="Reply to all (a)" onClick={() => onReply('reply-all')}>Reply all</button>
+      )}
+      <button type="button" className="action" title="Forward (f)" onClick={() => onReply('forward')}>Forward</button>
+    </div>
+  )
+}
+
 interface ActionBarProps {
   label: string
   messages: MessageSummary[]

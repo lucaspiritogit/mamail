@@ -15,7 +15,8 @@ import { defaults } from './harness'
 
 const ok = <T,>(value: T): Result<T> => ({ ok: true, value })
 const account: Account = {
-  id: 1, email: 'me@a.test', label: 'Work', provider: 'generic', signIn: 'password', color: '#123456', status: 'idle', lastError: null, lastSyncAt: 1
+  id: 1, email: 'me@a.test', label: 'Work', provider: 'generic', signIn: 'password', color: '#123456', status: 'idle', lastError: null, lastSyncAt: 1,
+  senderName: '', sending: 'ready', smtp: null
 }
 const summary = (id: number): MessageSummary => ({
   id, accountId: 1, folderId: 1, subject: `Subject ${id}`, fromName: `Sender ${id}`, fromAddress: 's@a.test', date: id * 1000,

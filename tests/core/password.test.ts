@@ -47,7 +47,7 @@ it('opens a database from version 1 and keeps syncing its password accounts', as
   expect(engine.listAccounts()).toEqual([
     {
       id: 1, email: 'me@example.org', label: 'Mine', provider: 'hostinger', signIn: 'password', color: '#123456',
-      status: 'idle', lastError: null, lastSyncAt: 5
+      status: 'idle', lastError: null, lastSyncAt: 5, senderName: '', sending: 'no-server', smtp: null
     }
   ])
   expect(list(engine).map((message) => message.id)).toEqual([7])

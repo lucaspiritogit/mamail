@@ -34,9 +34,19 @@ export interface ActionTimeouts {
   /** How long to wait for a sync that is busy with the same account. */
   lockMs: number
   idleMs: number
+  /** Pauses before each look for a sent mail that the server may be saving by itself. */
+  sentCopyMs: number[]
+  /** The same for Microsoft, where this can take longer. */
+  sentCopyMicrosoftMs: number[]
 }
 
-export const DEFAULT_ACTION_TIMEOUTS: ActionTimeouts = { commandMs: 45_000, lockMs: 60_000, idleMs: 60_000 }
+export const DEFAULT_ACTION_TIMEOUTS: ActionTimeouts = {
+  commandMs: 45_000,
+  lockMs: 60_000,
+  idleMs: 60_000,
+  sentCopyMs: [0, 1500],
+  sentCopyMicrosoftMs: [0, 2000, 4000]
+}
 
 export interface AccountActionsDeps {
   accountId: number
@@ -231,6 +241,47 @@ export class AccountActions {
     if (stray) this.deps.findStrays()
     this.deps.onChange()
     return outcomes
+  }
+
+  /**
+   * Makes sure that a mail that was just sent is in Sent, exactly once: many servers save it by themselves.
+   * Runs on its own, not inside `run`, so that others can work during the pauses. Rejects when the copy is missing.
+   */
+  async keepSentCopy(folder: Pick<Place, 'path' | 'role'>, message: Buffer, messageIds: string[]): Promise<void> {
+    const { provider, timeouts } = this.deps
+    // Gmail always saves what its server sends. Another copy would show up as a second mail.
+    if (provider === 'gmail') return
+    const pauses = provider === 'outlook' ? timeouts.sentCopyMicrosoftMs : timeouts.sentCopyMs
+    for (const [index, pause] of pauses.entries()) {
+      if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause).unref())
+      const done = await this.run(async () => {
+        if ((await this.isGmail()) || (await this.hasMessage(folder.path, messageIds))) return true
+        if (index < pauses.length - 1) return false
+        const client = await this.connected()
+        try {
+          await client.appendSentCopy(folder, message)
+        } catch (error) {
+          // Perhaps only the answer is missing. Never appended a second time.
+          if (isRefusal(error) || !(await this.hasMessage(folder.path, messageIds))) throw error
+        }
+        return true
+      })
+      if (done) return
+    }
+  }
+
+  private async hasMessage(path: string, messageIds: string[]): Promise<boolean> {
+    const { client } = await this.openForReading(path)
+    for (const id of messageIds) {
+      const hits = await client.reader.search({ header: { 'message-id': id } }, { uid: true })
+      if (hits === false) throw Object.assign(new Error('Search failed'), { code: 'NoConnection' })
+      if (hits && hits.length > 0) return true
+    }
+    // The search index of some servers is late, so the newest messages are looked at as well.
+    const { mailbox } = client.reader
+    const next = mailbox ? mailbox.uidNext : 1
+    const recent = await searchUids(client.reader, Math.max(1, next - 20), '*')
+    return (await this.envelopes(client, recent)).some(({ envelope }) => messageIds.includes(envelope?.messageId ?? ''))
   }
 
   /** Finds messages in a folder by UID while that is valid, and by what identifies them otherwise. */

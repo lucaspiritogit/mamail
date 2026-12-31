@@ -1,7 +1,9 @@
 import { Client, StreamableHTTPClientTransport, type CallToolResult } from '@modelcontextprotocol/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { AgentAccess } from '@shared/types'
-import { ORGANIZE_TOOLS, READ_TOOLS } from '../../src/core/agent/access'
+import { ORGANIZE_TOOLS, READ_TOOLS, type AgentMail } from '../../src/core/agent/access'
 import { MAX_CHANGE_CALLS } from '../../src/mcp/handler'
 import { message, startHost, StubEngine, type Host } from '../agent/stub'
 
@@ -57,6 +59,32 @@ const post = (headers: Record<string, string>, body: unknown = { jsonrpc: '2.0',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
     body: JSON.stringify(body)
   })
+
+/** Fails to compile when the part of the engine that agents get learns anything about drafts or sending. */
+type Private = Extract<
+  keyof AgentMail,
+  `${string}${'raft' | 'end' | 'ompose' | 'ecipient' | 'ccountPassword' | 'utbox'}${string}`
+>
+const nothingPrivate: [Private] extends [never] ? true : false = true
+
+describe('writing and sending', () => {
+  it('is not there for agents', async () => {
+    expect(nothingPrivate).toBe(true)
+    const { tools } = await (await open('organize')).listTools()
+    // Names and inputs, not descriptions of tools: those may say that sending is impossible.
+    const offered = JSON.stringify([tools.map(({ name, inputSchema }) => [name, inputSchema.properties]), READ_TOOLS, ORGANIZE_TOOLS])
+    expect(offered).not.toMatch(/draft|send|compose|reply|forward|recipient|attachment|smtp/i)
+  })
+
+  it('is not used by any code that agents can reach', () => {
+    for (const folder of ['src/mcp', 'src/core/agent']) {
+      for (const name of readdirSync(folder)) {
+        const code = readFileSync(join(folder, name), 'utf8')
+        expect(code, name).not.toMatch(/\/sending|draft-store|createDraft|saveDraft|sendDraft|listDrafts|suggestRecipients|updateSending/)
+      }
+    }
+  })
+})
 
 describe('access', () => {
   it.each(['auto', 'legacy'] as const)('lists only what a connection may do (%s protocol)', async (mode) => {

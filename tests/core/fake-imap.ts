@@ -44,6 +44,14 @@ export const READ_ONLY_COMMANDS = new Set([
 /** What an action may send on top of that. */
 export const WRITING_COMMANDS = new Set([...READ_ONLY_COMMANDS, 'SELECT', 'UID STORE', 'UID MOVE'])
 
+interface Append {
+  tag: string
+  path: string
+  flags: string[]
+  size: number
+  cut: 'before' | 'after' | null
+}
+
 const quote = (text: string | null): string => (text === null ? 'NIL' : `"${text.replace(/(["\\])/g, '\\$1')}"`)
 
 const inSet = (set: string, uid: number, highest: number): boolean =>
@@ -80,6 +88,7 @@ export class FakeImap {
   forgetLabels = false
   /** Paths that SELECT opens read-only. */
   readonly locked = new Set<string>()
+  private readonly appending = new WeakMap<Socket, Append>()
   private readonly labels = new Map<string, string[]>()
   private readonly readOnly = new WeakSet<Socket>()
   private modseq = 1
@@ -190,11 +199,27 @@ export class FakeImap {
       pending += data.toString('latin1')
       let end: number
       while ((end = pending.indexOf('\r\n')) >= 0) {
+        const append = this.appending.get(socket)
+        if (append) {
+          if (pending.length < append.size + 2) return
+          this.append(socket, append, pending.slice(0, append.size))
+          pending = pending.slice(append.size + 2)
+          continue
+        }
         const line = pending.slice(0, end)
         pending = pending.slice(end + 2)
         box = this.answer(socket, line, box)
       }
     })
+  }
+
+  private append(socket: Socket, { tag, path, flags, cut }: Append, raw: string): void {
+    this.appending.delete(socket)
+    const messageId = /^Message-ID: (<.+>)\r$/im.exec(raw)?.[1] ?? null
+    const subject = /^Subject: (.*)\r$/im.exec(raw)?.[1] ?? ''
+    this.add(path, { raw, flags, messageId, subject, from: 'me@example.org' })
+    if (cut === 'after') socket.destroy()
+    else socket.write(`${tag} OK appended\r\n`)
   }
 
   private answer(socket: Socket, line: string, box: FakeMailbox | undefined): FakeMailbox | undefined {
@@ -278,6 +303,16 @@ export class FakeImap {
         else this.readOnly.delete(socket)
         ok(readOnly ? '[READ-ONLY] done' : '[READ-WRITE] done')
         return opened
+      }
+      case 'APPEND': {
+        const [, path, flags = '', size] = /^"?([^"(]+?)"? (?:\(([^)]*)\) )?\{(\d+)\}$/.exec(rest) ?? []
+        if (!path || !this.mailboxes.has(path)) {
+          send(`${tag} NO [TRYCREATE] no such mailbox`)
+          return box
+        }
+        this.appending.set(socket, { tag: tag!, path, flags: flags.split(' ').filter(Boolean), size: Number(size), cut })
+        send('+ go ahead')
+        return box
       }
       case 'UID STORE': {
         const [, set, sign, list] = /^(\S+) ([+-])FLAGS(?:\.SILENT)? \(([^)]*)\)$/.exec(rest) ?? []

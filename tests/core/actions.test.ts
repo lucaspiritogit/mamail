@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { ImapFlow } from 'imapflow'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ActionResult, ActivityEntry, Folder, FolderRole, MessageAction } from '@shared/types'
 import { toWritingClient } from '../../src/core/actions/client'
 import type { MailEngine } from '../../src/core/engine'
@@ -552,10 +552,21 @@ describe('activity log', () => {
 })
 
 describe('the writing client', () => {
-  it('has nothing that could delete, copy or add mail', () => {
+  it('adds mail to the Sent folder only', async () => {
+    const append = vi.fn(async () => ({ destination: 'Sent' }))
+    const client = toWritingClient({ usable: true, close: () => {}, append } as never, 1000)
+    for (const role of ['inbox', 'drafts', 'archive', 'other'] as const) {
+      await expect(client.appendSentCopy({ path: 'Sent', role }, Buffer.from('x'))).rejects.toThrow()
+    }
+    expect(append).not.toHaveBeenCalled()
+    await client.appendSentCopy({ path: 'Sent', role: 'sent' }, Buffer.from('x'))
+    expect(append).toHaveBeenCalledWith('Sent', Buffer.from('x'), ['\\Seen'])
+  })
+
+  it('has nothing that could delete or copy mail, or add any but a sent one', () => {
     const real = new ImapFlow(imapOptions({ server: { host: 'localhost', port: 1, secure: true }, username: 'a', password: 'b' }))
     expect(Object.keys(toWritingClient(real, 1000)).sort()).toEqual([
-      'addFlag', 'canMove', 'close', 'connect', 'isGmail', 'move', 'openForReading', 'openForWriting', 'reader', 'removeFlag', 'usable'
+      'addFlag', 'appendSentCopy', 'canMove', 'close', 'connect', 'isGmail', 'move', 'openForReading', 'openForWriting', 'reader', 'removeFlag', 'usable'
     ])
   })
 })

@@ -4,6 +4,7 @@ import { BlockList, isIP, type LookupFunction } from 'node:net'
 import { Readable } from 'node:stream'
 import type { LookupAddress } from 'node:dns'
 import type { DiscoveryDeps } from '../core/discovery'
+import { createSmtpClient, type SmtpClientFactory } from '../core/sending/smtp'
 import { createImapClient, type ImapClientFactory } from '../core/sync/client'
 
 /** https://www.iana.org/assignments/iana-ipv4-special-registry */
@@ -101,4 +102,12 @@ export const createPublicImapClient =
       await connect()
     }
     return client
+  }
+
+/** The same for sending. The name is looked up once, and the connection goes to the address that was checked. */
+export const createPublicSmtpClient =
+  (create: SmtpClientFactory = createSmtpClient, resolve: ResolveAll = resolveAll): SmtpClientFactory =>
+  async (login) => {
+    const addresses = await publicAddresses(login.server.host, resolve)
+    return create({ ...login, address: (addresses.find(({ family }) => family === 4) ?? addresses[0]!).address })
   }

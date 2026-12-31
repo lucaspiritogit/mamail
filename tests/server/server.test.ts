@@ -44,6 +44,39 @@ describe('a server that is set up', () => {
     })
   })
 
+  it('takes large requests for attachments only, and only after the login and origin checks', async () => {
+    const data = 'A'.repeat(24 * 1024 * 1024)
+    const argument = { draftId: 999, filename: 'a', mimeType: '', data }
+    const body = JSON.stringify({ argument })
+    // It got as far as the drafts, so all of it was accepted.
+    expect((await test.post('/api/addDraftAttachment', body)).json).toEqual({ ok: false, error: 'This draft no longer exists.' })
+    // Only announced: the server answers without reading it.
+    const announce = async (path: string, size: number, headers = {}): Promise<number> =>
+      (await test.post(path, '', { 'content-length': String(size), ...headers })).status
+    expect(await announce('/api/addDraftAttachment', 25 * 1024 * 1024)).toBe(413)
+    expect(await announce('/api/addDraftAttachment', body.length, { cookie: '' })).toBe(401)
+    expect(await announce('/api/addDraftAttachment', body.length, { origin: 'https://evil.test' })).toBe(403)
+    for (const method of API_METHODS.filter((name) => name !== 'addDraftAttachment')) {
+      expect(await announce(`/api/${method}`, 257 * 1024), method).toBe(413)
+    }
+  })
+
+  it('saves the longest text that a draft can have', async () => {
+    const draft = { id: 999, accountId: 1, to: '', cc: '', bcc: '', subject: '', text: '\n'.repeat(119 * 1024) }
+    expect((await test.post('/api/saveDraft', { argument: draft })).json.error).toBe('This draft no longer exists.')
+    const longer = { ...draft, text: '\n'.repeat(121 * 1024) }
+    expect((await test.post('/api/saveDraft', { argument: longer })).json.error).toMatch(/too long to save/)
+  })
+
+  it('gives an agent token no access to the API', async () => {
+    const { json } = await test.post('/api/createAgentConnection', { argument: { label: 'Agent', access: 'organize' } })
+    const token = /[\w-]{30,}/.exec(json.value.token ?? JSON.stringify(json.value))![0]
+    for (const method of API_METHODS) {
+      const answer = await test.post(`/api/${method}`, {}, { cookie: '', authorization: `Bearer ${token}` })
+      expect(answer.status, method).toBe(401)
+    }
+  })
+
   it.each<[string, Record<string, string>, number]>([
     ['another origin', { origin: 'https://evil.test' }, 403],
     ['another port', { origin: 'http://127.0.0.1:1' }, 403],

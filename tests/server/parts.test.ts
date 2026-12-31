@@ -7,7 +7,7 @@ import { hashPassword, OwnerAuth, SESSION_IDLE, SESSION_LIFETIME, verifyPassword
 import { createApp, loopbackOrigins } from '../../src/server/app'
 import { isLoopbackHost, loadConfig } from '../../src/server/config'
 import { EventHub } from '../../src/server/events'
-import { createPublicFetch, createPublicImapClient, isPublicAddress } from '../../src/server/network'
+import { createPublicFetch, createPublicImapClient, createPublicSmtpClient, isPublicAddress } from '../../src/server/network'
 import { clientAddress, LoginLimiter, MAX_PER_CLIENT, MAX_TOTAL } from '../../src/server/rate-limit'
 import { createSecretBox, KEY_FILE, loadSecretKey } from '../../src/server/secret-box'
 import { tempDir } from '../core/helpers'
@@ -288,6 +288,18 @@ describe('outgoing connections', () => {
     expect(connect).not.toHaveBeenCalled()
     expect(await open('8.8.8.8')).toBe('8.8.8.8')
     expect(connect).toHaveBeenCalledOnce()
+  })
+
+  it('sends through servers on public addresses only, and connects to the address it checked', async () => {
+    const create = vi.fn(async () => ({}) as never)
+    const login = { server: { host: 'smtp.example.org', port: 465, secure: true }, username: 'a', password: 'b' }
+    const open = (...addresses: string[]): Promise<unknown> =>
+      createPublicSmtpClient(create, async () => addresses.map((address) => ({ address, family: 4 })))(login)
+    await expect(open('127.0.0.1')).rejects.toMatchObject({ code: 'ENOTFOUND' })
+    await expect(open('8.8.8.8', '10.0.0.1')).rejects.toMatchObject({ code: 'ENOTFOUND' })
+    expect(create).not.toHaveBeenCalled()
+    await open('8.8.8.8')
+    expect(create).toHaveBeenCalledWith({ ...login, address: '8.8.8.8' })
   })
 })
 

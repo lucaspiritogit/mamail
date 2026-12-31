@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef } from 'react'
-import { useApi } from '../api'
 import { buildEmailDocument, EMAIL_FRAME_SANDBOX } from '../lib/emailDocument'
 import { safeLinkUrl } from '../lib/links'
 import type { SanitizedEmail } from '../lib/sanitize'
+import { useOpenLink } from './SafeLink'
 
 interface EmailFrameProps {
   email: SanitizedEmail
@@ -12,7 +12,7 @@ interface EmailFrameProps {
 
 /** The only place where email HTML is rendered. Mount it with a key per message and image choice. */
 export function EmailFrame({ email, allowRemote, onLinkHover }: EmailFrameProps) {
-  const api = useApi()
+  const openLink = useOpenLink()
   const ref = useRef<HTMLIFrameElement>(null)
   const srcDoc = useMemo(() => buildEmailDocument(email, allowRemote), [email, allowRemote])
 
@@ -26,10 +26,10 @@ export function EmailFrame({ email, allowRemote, onLinkHover }: EmailFrameProps)
       const doc = frame.contentDocument
       if (!doc || doc.URL !== 'about:srcdoc' || doc === attached) return
       attached = doc
-      connectLinks(doc, stop.signal, (url) => void api.openExternal(url), onLinkHover)
-      // Key presses stay inside the frame, so pass on the ones that move through the list.
+      connectLinks(doc, stop.signal, openLink, onLinkHover)
+      // Key presses stay inside the frame, so pass on the ones that move through the list or start a mail.
       const passOn = ({ key, ctrlKey, altKey, metaKey }: KeyboardEvent): void => {
-        if (key !== 'j' && key !== 'k') return
+        if (!['j', 'k', 'c', 'r', 'a', 'f'].includes(key)) return
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey, altKey, metaKey, bubbles: true }))
       }
       doc.addEventListener('keydown', passOn, { signal: stop.signal })
@@ -46,7 +46,7 @@ export function EmailFrame({ email, allowRemote, onLinkHover }: EmailFrameProps)
       cancelAnimationFrame(animation)
       onLinkHover(null)
     }
-  }, [api, srcDoc, onLinkHover])
+  }, [openLink, srcDoc, onLinkHover])
 
   return (
     <iframe ref={ref} className="email-frame" title="Message content" sandbox={EMAIL_FRAME_SANDBOX} srcDoc={srcDoc} />
@@ -84,7 +84,7 @@ export function connectLinks(
 
   doc.addEventListener('click', activate, { signal, capture: true })
   doc.addEventListener('auxclick', activate, { signal, capture: true })
-  doc.addEventListener('dragstart', (event) => event.preventDefault(), { signal })
+  for (const type of ['dragstart', 'dragover', 'drop']) doc.addEventListener(type, (event) => event.preventDefault(), { signal })
   doc.addEventListener('submit', (event) => event.preventDefault(), { signal, capture: true })
   doc.addEventListener('mouseover', show, { signal })
   doc.addEventListener('mouseleave', hide, { signal })

@@ -6,8 +6,10 @@ import type { ImapClientFactory, ReadOnlyImapClient } from '../sync/client'
 import { describeFailure, isLoginRefused, isRefusal, MICROSOFT_IMAP_REFUSED } from '../sync/errors'
 import { UserError } from '../user-error'
 import { AccessTokens } from './access-tokens'
-import type { MicrosoftConfig } from './config'
-import { NOT_SET_UP, OAuthError, SignInCancelled, StaleTokenError } from './errors'
+import { isPersonal, type MicrosoftConfig } from './config'
+import type { SmtpClient, SmtpClientFactory } from '../sending/smtp'
+import { isSmtpLoginRefused } from '../sending/errors'
+import { NOT_SET_UP, OAuthError, SIGN_IN_TO_SEND, SignInCancelled, StaleTokenError } from './errors'
 import { authorize, type Identity, type SignedIn } from './microsoft'
 
 const CONFIRM_TIMEOUT = 10 * 60_000
@@ -17,6 +19,9 @@ export interface MicrosoftAccountsDeps {
   store: MailStore
   credentials: Credentials
   createClient: ImapClientFactory
+  createSmtp: SmtpClientFactory
+  /** Microsoft no longer lets this account send. Reading is not affected. */
+  onSendingLost: (accountId: number) => void
   /** Starts syncing a saved account, or starts over with its new sign-in. */
   activate: (accountId: number) => Promise<Account>
 }
@@ -80,7 +85,7 @@ export class MicrosoftAccounts {
   signInAgain({ accountId, chooseAccount }: SignInAgainInput): Promise<MicrosoftSignInResult> {
     return this.run(async (signal) => {
       const account = this.require(accountId)
-      const { identity, tokens } = await authorize(
+      const { identity, tokens, canSend } = await authorize(
         this.deps.config,
         { loginHint: account.username, chooseAccount },
         signal
@@ -90,7 +95,7 @@ export class MicrosoftAccounts {
       const secret = await this.deps.credentials.encrypt(tokens.refreshToken)
       if (signal.aborted) throw new SignInCancelled()
       this.require(accountId)
-      this.deps.store.saveLogin(accountId, username, secret)
+      this.deps.store.saveLogin(accountId, username, canSend, secret)
       this.tokens.replace(accountId, tokens)
       return { status: 'done', account: await this.deps.activate(accountId) }
     })
@@ -115,6 +120,34 @@ export class MicrosoftAccounts {
       }
     }
     return client
+  }
+
+  /** Runs with a client that is not connected yet, and once more with a new token when the login is refused. */
+  async withSmtp<T>(account: StoredAccount, run: (client: SmtpClient) => Promise<T>): Promise<T> {
+    const { endpoints } = this.deps.config
+    const server = isPersonal(account.microsoftId) ? endpoints.smtpPersonal : endpoints.smtpWork
+    const attempt = async (again: boolean): Promise<T> => {
+      const { accessToken } = await this.sendingToken(account.id)
+      const client = await this.deps.createSmtp({ server, username: account.username, accessToken })
+      try {
+        return await run(client)
+      } catch (error) {
+        const stale = isSmtpLoginRefused(error) && this.tokens.reject(account.id, accessToken, 'smtp')
+        if (stale && again) return attempt(false)
+        throw error
+      }
+    }
+    return attempt(true)
+  }
+
+  private async sendingToken(accountId: number): Promise<{ accessToken: string }> {
+    try {
+      return await this.tokens.get(accountId, 'smtp')
+    } catch (error) {
+      if (!(error instanceof OAuthError) || error.kind !== 'auth') throw error
+      this.deps.onSendingLost(accountId)
+      throw new OAuthError('auth', SIGN_IN_TO_SEND)
+    }
   }
 
   forget(accountId: number): void {
@@ -161,7 +194,7 @@ export class MicrosoftAccounts {
   }
 
   private async add(
-    { identity, tokens }: SignedIn,
+    { identity, tokens, canSend }: SignedIn,
     { email, label }: MicrosoftSignInInput,
     signal: AbortSignal
   ): Promise<MicrosoftSignInResult> {
@@ -183,7 +216,8 @@ export class MicrosoftAccounts {
         signIn: 'microsoft',
         microsoftId: identity.id,
         imap: config.endpoints.imap,
-        smtp: null
+        smtp: null,
+        canSend
       },
       secret
     )
