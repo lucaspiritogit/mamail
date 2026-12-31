@@ -1,0 +1,51 @@
+name: Installer
+
+# A tag such as v0.1.0 creates a draft release with the installer. Run by hand, it only builds the installer.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Check that the tag is the version in package.json
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run dist
+        env:
+          # Not a secret, see .env.example. Without it, the installer has no Microsoft sign-in.
+          MAIN_VITE_MS_CLIENT_ID: ${{ vars.MS_CLIENT_ID }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mamail-Setup
+          path: dist/Mamail-Setup-*.exe
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Mamail-Setup
+      - run: gh release create "$GITHUB_REF_NAME" Mamail-Setup-*.exe --draft --verify-tag --generate-notes --title "Mamail $GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

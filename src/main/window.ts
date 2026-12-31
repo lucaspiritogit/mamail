@@ -100,6 +100,8 @@ export function createWindow({ mode, onUnreachable }: WindowOptions): BrowserWin
     // Matches --bg in styles.css, so the window does not flash while loading.
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#16181a' : '#ffffff',
     autoHideMenuBar: true,
+    // The installed program has the icon built in.
+    ...(!app.isPackaged && process.platform === 'win32' && { icon: join(app.getAppPath(), 'src/renderer/public/favicon.ico') }),
     webPreferences: {
       // A server's page is an ordinary web page: no preload, so there is nothing it could call.
       ...(mode.kind === 'local' ? { preload: join(__dirname, '../preload/index.js') } : { partition: SERVER_PARTITION }),

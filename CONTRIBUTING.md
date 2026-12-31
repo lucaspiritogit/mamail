@@ -16,3 +16,14 @@ Good to know:
 - Never edit an existing database migration; add a new one.
 
 Contributions are accepted under the project's license, AGPL-3.0-only.
+
+## Releases
+
+1. Set the new version with `npm version <version> --no-git-tag-version` and commit it to `main`.
+2. Push the tag: `git tag v<version>`, then `git push origin v<version>`.
+3. The **Installer** workflow tests, builds the Windows installer and puts it in a draft release. Try it, then publish the draft.
+
+The repository variable `MS_CLIENT_ID` holds the Microsoft application (client) ID for these installers. It is not a
+secret. Without it, they have no Microsoft sign-in.
+
+The icons come from `scripts/icons.mts`. Run `npm run icons` after a change to it.

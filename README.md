@@ -21,8 +21,8 @@ Use it as a desktop app that keeps everything on your computer, or host it yours
 - Remote images blocked until you allow them, for one mail or always
 - Light and dark themes
 
-Not there yet: opening attachments, writing formatted (HTML) mail, drafts in the mail server's own Drafts folder, and an
-installer.
+Not there yet: opening attachments, writing formatted (HTML) mail, drafts in the mail server's own Drafts folder,
+automatic updates, and installers for macOS and Linux.
 
 ![Writing a reply in Mamail](docs/compose.png)
 
@@ -36,6 +36,17 @@ cd mamail
 npm install
 npm start
 ```
+
+### Windows installer
+
+`npm run dist` creates `dist/Mamail-Setup-<version>.exe`. It installs Mamail for the current user, without administrator
+rights. To update, run a newer installer; your mail and accounts stay, also when you uninstall.
+
+The installer is not signed, so Windows may warn about an unknown publisher: choose **More info > Run anyway**, but only for
+an installer that you built or that comes from this repository. If you use Microsoft sign-in, set it up
+[as below](#microsoft-sign-in) before you build.
+
+### On a server
 
 To host it on a server and use it in a browser, see [docs/self-hosting.md](docs/self-hosting.md). The desktop app can
 connect to that server too: press Alt to open its menu.
