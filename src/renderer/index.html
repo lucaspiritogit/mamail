@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!--
+      Content Security Policy of the app window.
+
+      img-src https: looks loose, but it is needed: messages are shown in a srcdoc iframe, which
+      INHERITS this policy on top of its own. If https: were missing here, "Load remote images" could
+      never work. The per-message block lives in the iframe's own, stricter policy (see
+      src/lib/emailDocument.ts), and the app itself never shows an image address taken from a message
+      outside that iframe. http: images stay blocked everywhere.
+
+      style-src 'unsafe-inline' is inherited in the same way: emails are styled with inline CSS.
+      frame-src 'none' does not affect srcdoc, but it stops a link from navigating the iframe.
+
+      Development: the sha256 entry allows exactly one inline script, the React refresh preamble that
+      Vite adds, and ws://localhost is for hot reload. Neither matches anything in a build.
+      tests/renderer/csp.test.ts fails and prints the new hash if a plugin update changes the preamble.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'sha256-Z2/iFzh9VMlVkEOar1f/oSHWwQk3ve1qk/C2WdsC4Xk='; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self' ws://localhost:*; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mamail</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

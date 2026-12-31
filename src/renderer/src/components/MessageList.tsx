@@ -1,0 +1,209 @@
+import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from 'react'
+import type { Account, MessageSummary } from '@shared/types'
+import { cleanText, formatListDate, senderName } from '../lib/format'
+import type { MessageListState } from '../lib/messageList'
+import { plainError } from '../lib/result'
+import { ClipIcon, EnvelopeArt, Glyph, Spinner } from './Marks'
+
+/** Must match the .row height in styles.css. */
+export const ROW_HEIGHT = 84
+const OVERSCAN = 6
+
+interface MessageListProps {
+  state: MessageListState
+  selectedId: number | null
+  accounts: Map<number, Account>
+  now: number
+  label: string
+  emptyText: string
+  listRef: Ref<HTMLDivElement>
+  onSelect: (message: MessageSummary) => void
+  onLoadMore: () => void
+  onRetry: () => void
+}
+
+export function MessageList(props: MessageListProps) {
+  const { state, emptyText, onRetry } = props
+  if (state.status === 'loading') {
+    return (
+      <div className="list-scroll" role="status">
+        <span className="visually-hidden">Loading messages</span>
+        {Array.from({ length: 8 }, (_, index) => (
+          <div key={index} className="row skeleton" aria-hidden="true"><i /><i /><i /></div>
+        ))}
+      </div>
+    )
+  }
+  if (state.status === 'error') {
+    return (
+      <div className="empty" role="alert">
+        <h2>Messages could not be loaded</h2>
+        <p>{plainError(state.error)}</p>
+        <button type="button" className="button" onClick={onRetry}>Try again</button>
+      </div>
+    )
+  }
+  if (state.messages.length === 0) {
+    return (
+      <div className="empty">
+        <EnvelopeArt />
+        <p>{emptyText}</p>
+      </div>
+    )
+  }
+  return <Rows key={state.viewKey} {...props} />
+}
+
+function Rows({ state, selectedId, accounts, now, label, listRef, onSelect, onLoadMore }: MessageListProps) {
+  const { messages, next, loadingMore, moreError } = state
+  const scroller = useRef<HTMLDivElement>(null)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [height, setHeight] = useState(800)
+  const anchor = useRef<{ id: number; offset: number } | null>(null)
+  const lastIndex = useRef(-1)
+
+  useLayoutEffect(() => {
+    const element = scroller.current!
+    const measure = (): void => setHeight(element.clientHeight || 800)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  // When messages arrive above the visible part, keep the same rows in view.
+  useLayoutEffect(() => {
+    const element = scroller.current!
+    if (!anchor.current) return
+    const index = messages.findIndex((message) => message.id === anchor.current!.id)
+    if (index < 0) return
+    const top = index * ROW_HEIGHT + anchor.current.offset
+    if (Math.abs(top - element.scrollTop) >= 1) {
+      element.scrollTop = top
+      setScrollTop(element.scrollTop)
+    }
+  }, [messages])
+
+  const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN)
+  const last = Math.min(messages.length, Math.ceil((scrollTop + height) / ROW_HEIGHT) + OVERSCAN)
+
+  const nearEnd = last >= messages.length - 10
+  useEffect(() => {
+    if (nearEnd && next && !loadingMore && !moreError) onLoadMore()
+  }, [nearEnd, next, loadingMore, moreError, onLoadMore])
+
+  const onScroll = (): void => {
+    const top = scroller.current!.scrollTop
+    const message = messages[Math.floor(top / ROW_HEIGHT)]
+    // At the very top there is no anchor, so new mail slides into view.
+    anchor.current = top > 0 && message ? { id: message.id, offset: top % ROW_HEIGHT } : null
+    setScrollTop(top)
+  }
+
+  const selectedIndex = messages.findIndex((message) => message.id === selectedId)
+  useLayoutEffect(() => {
+    if (selectedIndex >= 0) lastIndex.current = selectedIndex
+  }, [selectedIndex])
+
+  const moveTo = (target: number): void => {
+    const index = Math.max(0, Math.min(messages.length - 1, target))
+    const element = scroller.current!
+    const top = index * ROW_HEIGHT
+    const viewport = element.clientHeight || height
+    if (top < element.scrollTop) element.scrollTop = top
+    else if (top + ROW_HEIGHT > element.scrollTop + viewport) element.scrollTop = top + ROW_HEIGHT - viewport
+    onSelect(messages[index]!)
+  }
+
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.ctrlKey || event.altKey || event.metaKey) return
+    // If the open message left this view, continue from where it was.
+    const current = selectedIndex >= 0 ? selectedIndex : Math.min(lastIndex.current, messages.length - 1)
+    const page = Math.max(1, Math.floor(height / ROW_HEIGHT) - 1)
+    const target = {
+      ArrowDown: current + 1, j: current + 1, ArrowUp: current - 1, k: current - 1,
+      PageDown: current + page, PageUp: current - page, Home: 0, End: messages.length - 1
+    }[event.key]
+    if (target === undefined) return
+    event.preventDefault()
+    moveTo(target)
+  }
+
+  const isVisible = selectedIndex >= first && selectedIndex < last
+  return (
+    <div
+      className="list-scroll"
+      ref={(element) => {
+        scroller.current = element
+        if (typeof listRef === 'function') listRef(element)
+        else if (listRef) listRef.current = element
+      }}
+      role="listbox"
+      tabIndex={0}
+      aria-label={label}
+      aria-activedescendant={isVisible ? `message-${selectedId}` : undefined}
+      onScroll={onScroll}
+      onKeyDown={onKeyDown}
+    >
+      <div className="list-canvas" role="presentation" style={{ height: messages.length * ROW_HEIGHT }}>
+        {messages.slice(first, last).map((message, offset) => (
+          <Row
+            key={message.id}
+            message={message}
+            index={first + offset}
+            total={next ? -1 : messages.length}
+            selected={message.id === selectedId}
+            account={accounts.get(message.accountId)}
+            date={formatListDate(message.date, now)}
+            onSelect={onSelect}
+          />
+        ))}
+      </div>
+      {loadingMore && <div className="list-foot" role="presentation"><Spinner /></div>}
+      {moreError && (
+        <div className="list-foot" role="presentation">
+          <span>Older messages could not be loaded.</span>
+          <button type="button" className="button small" onClick={onLoadMore}>Try again</button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+interface RowProps {
+  message: MessageSummary
+  index: number
+  total: number
+  selected: boolean
+  account: Account | undefined
+  date: string
+  onSelect: (message: MessageSummary) => void
+}
+
+const Row = memo(function Row({ message, index, total, selected, account, date, onSelect }: RowProps) {
+  return (
+    <div
+      id={`message-${message.id}`}
+      className={`row${message.seen ? '' : ' unread'}${selected ? ' selected' : ''}`}
+      style={{ top: index * ROW_HEIGHT }}
+      role="option"
+      aria-selected={selected}
+      aria-setsize={total}
+      aria-posinset={index + 1}
+      onClick={() => onSelect(message)}
+    >
+      <span className="row-account" style={{ background: account?.color }} title={account?.label} />
+      {!message.seen && <span className="row-unread"><span className="visually-hidden">Unread. </span></span>}
+      <span className="row-from">{senderName(message)}</span>
+      <span className="row-date">{date}</span>
+      <span className="row-subject">{cleanText(message.subject) || '(No subject)'}</span>
+      <span className="row-marks">
+        {message.flagged && <><Glyph className="star">✱</Glyph><span className="visually-hidden">Starred. </span></>}
+        {message.hasAttachments && <><ClipIcon /><span className="visually-hidden">Has attachments. </span></>}
+      </span>
+      <span className="row-snippet">{cleanText(message.snippet)}</span>
+      {account && <span className="visually-hidden">Account: {account.label}</span>}
+    </div>
+  )
+})
