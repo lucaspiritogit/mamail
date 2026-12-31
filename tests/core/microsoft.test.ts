@@ -25,7 +25,7 @@ const start = (options: Parameters<typeof createEngine>[1] = {}): ReturnType<typ
     microsoft: {
       clientId: CLIENT_ID,
       openBrowser: microsoft.openBrowser,
-      endpoints: { ...microsoft.endpoints, imap: { host: '127.0.0.1', port, secure: false } },
+      endpoints: { ...MICROSOFT_ENDPOINTS, ...microsoft.endpoints, imap: { host: '127.0.0.1', port, secure: false } },
       ...options.microsoft
     }
   })
@@ -385,7 +385,7 @@ describe('tokens', () => {
     const config = {
       clientId: CLIENT_ID,
       openBrowser: microsoft.openBrowser,
-      endpoints: { ...microsoft.endpoints, imap: MICROSOFT_ENDPOINTS.imap },
+      endpoints: { ...MICROSOFT_ENDPOINTS, ...microsoft.endpoints },
       timeoutMs: 1000
     }
     return { saved, credentials, cache: new AccessTokens(config, credentials as unknown as Credentials) }
@@ -553,6 +553,7 @@ describe('configuration', () => {
     expect(MICROSOFT_ENDPOINTS).toEqual({
       authorize: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
       token: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
+      deviceCode: 'https://login.microsoftonline.com/common/oauth2/v2.0/devicecode',
       imap: { host: 'outlook.office365.com', port: 993, secure: true }
     })
   })

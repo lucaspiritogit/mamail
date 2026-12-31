@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import type { Account, EmailAddress, MessageDetail } from '@shared/types'
 import type { DetailState } from '../api'
 import { cleanText, formatFullDate, formatSize, senderName } from '../lib/format'
@@ -12,17 +12,24 @@ import { SafeLink } from './SafeLink'
 
 interface ReadingPaneProps {
   detail: DetailState & { retry: () => void }
+  /** What can be done with the open message. */
+  toolbar: ReactNode
+  onShowShortcuts: () => void
   accounts: Map<number, Account>
 }
 
-export function ReadingPane({ detail, accounts }: ReadingPaneProps) {
+export function ReadingPane({ detail, toolbar, accounts, onShowShortcuts }: ReadingPaneProps) {
   return (
-    <main className="reading" aria-label="Message">
+    <main className="reading" aria-label="Message" tabIndex={-1}>
+      {detail.status !== 'none' && toolbar}
       {detail.status === 'none' && (
         <div className="empty resting">
           <Nest />
           <p>Select a message to read it</p>
-          <p className="keys"><kbd>j</kbd> next <kbd>k</kbd> previous</p>
+          <p className="keys">
+            <kbd>j</kbd> next <kbd>k</kbd> previous
+            <button type="button" className="keys-more" onClick={onShowShortcuts}><kbd>?</kbd> all shortcuts</button>
+          </p>
         </div>
       )}
       {detail.status === 'loading' && (

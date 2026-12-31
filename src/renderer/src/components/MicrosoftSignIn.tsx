@@ -2,7 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Account, MicrosoftSignInResult, Result } from '@shared/types'
 import { useApi } from '../api'
 import { plainError, settle } from '../lib/result'
+import { splitUrl } from '../lib/links'
+import { CopyButton } from './CopyButton'
 import { Spinner } from './Marks'
+import { useWebClient } from './WebGate'
 
 interface MicrosoftSignInProps {
   /** The address the user expects to sign in with. */
@@ -32,6 +35,17 @@ export function MicrosoftSignIn({ email, start, startLabel, onDone, onClose, onB
   /** Changes with every attempt, so that a late answer to an earlier one is ignored. */
   const attempt = useRef(0)
   const open = useRef(false)
+  const isWeb = useWebClient() !== null
+  const [code, setCode] = useState<{ userCode: string; verificationUrl: string } | null>(null)
+
+  // Without a way back from Microsoft's page, the server sends a code to type in there.
+  useEffect(
+    () =>
+      api.onEvent((event) => {
+        if (event.type === 'microsoft-code' && open.current) setCode(event)
+      }),
+    [api]
+  )
 
   useEffect(
     () => () => {
@@ -50,6 +64,7 @@ export function MicrosoftSignIn({ email, start, startLabel, onDone, onClose, onB
     const current = ++attempt.current
     open.current = true
     setError(null)
+    setCode(null)
     setState({ step: 'waiting', adding })
     const result = await settle(request())
     if (current !== attempt.current) return
@@ -82,7 +97,7 @@ export function MicrosoftSignIn({ email, start, startLabel, onDone, onClose, onB
   )
 
   return (
-    <div ref={element}>
+    <div ref={element} className="microsoft">
       {state.step === 'ready' && (
         <>
           {children}
@@ -102,11 +117,12 @@ export function MicrosoftSignIn({ email, start, startLabel, onDone, onClose, onB
 
       {state.step === 'waiting' && (
         <>
+          {code && !state.adding && <DeviceCode {...code} />}
           <div className="waiting" role="status">
             <Spinner />
-            <p>{state.adding ? 'Opening the mailbox.' : 'Waiting for you to finish in your browser.'}</p>
+            <p>{state.adding ? 'Opening the mailbox.' : isWeb && !code ? 'Asking Microsoft for a code…' : code ? 'Waiting for you to finish on Microsoft’s page…' : 'Waiting for you to finish in your browser.'}</p>
           </div>
-          {!state.adding && (
+          {!state.adding && !isWeb && !code && (
             <p className="muted">
               Microsoft opened a page there. If it shows an error or says that approval is needed, choose Cancel here.
             </p>
@@ -154,6 +170,28 @@ export function MicrosoftSignIn({ email, start, startLabel, onDone, onClose, onB
           </div>
         </>
       )}
+    </div>
+  )
+}
+
+/** Shown once the server knows the code. Announced, because it appears without a key press. */
+function DeviceCode({ userCode, verificationUrl }: { userCode: string; verificationUrl: string }) {
+  const api = useApi()
+  const { before, host, after } = splitUrl(verificationUrl)
+  return (
+    <div className="device" role="status">
+      <p>1. Copy this code.</p>
+      <div className="device-code">
+        <code>{userCode}</code>
+        <CopyButton text={userCode} label="Copy code" />
+      </div>
+      <p>2. Open Microsoft’s page, enter the code and sign in there.</p>
+      <div className="device-link">
+        <button type="button" className="button primary" onClick={() => void api.openExternal(verificationUrl)}>
+          Open Microsoft’s page
+        </button>
+        <span className="link-target">{before}<strong>{host}</strong>{after}</span>
+      </div>
     </div>
   )
 }

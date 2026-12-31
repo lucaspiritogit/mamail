@@ -35,6 +35,8 @@ const NOT_ASSIGNED =
   'Your organization has not given your account access to Mamail. Ask your IT administrator.'
 const MISCONFIGURED =
   'Microsoft did not accept the way Mamail is registered. This is a problem with Mamail, not with your account.'
+export const NO_PUBLIC_CLIENT =
+  'Microsoft did not accept the sign-in with a code. Whoever set up this Mamail server has to turn on "Allow public client flows" in its Microsoft app registration.'
 const TEMPORARY = 'Microsoft sign-in is not available right now. Try again in a few minutes.'
 
 /** https://learn.microsoft.com/entra/identity-platform/reference-error-codes */

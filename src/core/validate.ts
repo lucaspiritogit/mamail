@@ -1,9 +1,13 @@
 import type {
   AddAccountInput,
+  ApplyActionInput,
+  MessageAction,
+  MessageCursor,
   MessageQuery,
   MessageView,
   MicrosoftSignInInput,
   ProviderId,
+  SearchInput,
   ServerSettings,
   SignInAgainInput,
   UpdatePasswordInput
@@ -13,6 +17,7 @@ import { UserError } from './user-error'
 
 const PROVIDERS: ProviderId[] = ['gmail', 'hostinger', 'titan', 'yahoo', 'icloud', 'outlook', 'generic']
 const MAX_PAGE = 500
+const MAX_ACTION_MESSAGES = 200
 /** Control characters have no place in any of these values and could be used to inject commands. */
 const CONTROL = /[\u0000-\u001f\u007f]/
 
@@ -123,17 +128,61 @@ function view(value: unknown): MessageView {
   throw invalid('view')
 }
 
-export function messageQuery(value: unknown): MessageQuery {
-  const input = object(value, 'query')
+function page(input: Record<string, unknown>): { limit: number; before?: MessageCursor } {
   const { limit } = input
   if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1) throw invalid('page size')
-  const query: MessageQuery = { view: view(input.view), limit: Math.min(limit, MAX_PAGE) }
-  if (input.before !== undefined && input.before !== null) {
-    const before = object(input.before, 'position')
-    if (typeof before.date !== 'number' || !Number.isSafeInteger(before.date)) throw invalid('position')
-    query.before = { date: before.date, id: id(before.id, 'position') }
+  const result = { limit: Math.min(limit, MAX_PAGE) }
+  if (input.before === undefined || input.before === null) return result
+  const before = object(input.before, 'position')
+  if (typeof before.date !== 'number' || !Number.isSafeInteger(before.date)) throw invalid('position')
+  return { ...result, before: { date: before.date, id: id(before.id, 'position') } }
+}
+
+export function messageQuery(value: unknown): MessageQuery {
+  const input = object(value, 'query')
+  return { view: view(input.view), ...page(input) }
+}
+
+export function searchInput(value: unknown): SearchInput {
+  const input = object(value, 'search')
+  // Pasted text can contain line breaks and tabs, which only separate words here.
+  const words = typeof input.text === 'string' ? input.text.replace(/\s/g, ' ') : input.text
+  const accountId = optionalId(input.accountId)
+  return {
+    text: filled(words, 'search text', 200),
+    ...(accountId === undefined ? {} : { accountId }),
+    ...page(input)
   }
-  return query
+}
+
+function action(value: unknown): MessageAction {
+  const input = object(value, 'action')
+  switch (input.kind) {
+    case 'mark-read':
+    case 'mark-unread':
+    case 'star':
+    case 'unstar':
+    case 'archive':
+    case 'trash':
+      return { kind: input.kind }
+    case 'move':
+      return { kind: 'move', folderId: id(input.folderId, 'folder') }
+    default:
+      throw invalid('action')
+  }
+}
+
+export function applyActionInput(value: unknown): ApplyActionInput {
+  const input = object(value, 'action')
+  const { messageIds } = input
+  if (!Array.isArray(messageIds) || messageIds.length === 0) throw new UserError('Choose at least one message.')
+  if (messageIds.length > MAX_ACTION_MESSAGES) {
+    throw new UserError(`Choose at most ${MAX_ACTION_MESSAGES} messages at once.`)
+  }
+  return {
+    messageIds: [...new Set(messageIds.map((entry) => id(entry, 'message')))],
+    action: action(input.action)
+  }
 }
 
 export function externalUrl(value: unknown): string {

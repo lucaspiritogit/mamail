@@ -1,7 +1,11 @@
+import type { Database } from 'better-sqlite3'
 import type {
   Account,
   AccountStatus,
+  ActionResult,
+  ActivityEntry,
   AddAccountInput,
+  ApplyActionInput,
   DiscoveredSettings,
   Folder,
   MailEvent,
@@ -10,9 +14,12 @@ import type {
   MessageQuery,
   MicrosoftSignInInput,
   MicrosoftSignInResult,
+  SearchInput,
   SignInAgainInput,
   UpdatePasswordInput
 } from '@shared/types'
+import { MailActions } from './actions'
+import { AccountActions, DEFAULT_ACTION_TIMEOUTS, type ActionTimeouts } from './actions/account-actions'
 import { Credentials, type SecretBox } from './credentials'
 import { MailStore, type StoredAccount } from './db/store'
 import { discoverSettings, type DiscoveryDeps } from './discovery'
@@ -25,6 +32,7 @@ import { BodyReader } from './sync/body-reader'
 import { createImapClient, type ImapClientFactory, type ReadOnlyImapClient } from './sync/client'
 import { describeFailure } from './sync/errors'
 import { EventThrottle } from './sync/events'
+import { Lock } from './sync/lock'
 import { UserError } from './user-error'
 
 export interface EngineOptions {
@@ -37,6 +45,7 @@ export interface EngineOptions {
   /** Replaced in tests only. Deliberately not derived from any user input or stored setting. */
   createClient?: ImapClientFactory
   config?: Partial<SyncConfig>
+  actionTimeouts?: Partial<ActionTimeouts>
   eventWindowMs?: number
 }
 
@@ -45,11 +54,15 @@ interface Runtime {
   lastError: string | null
   sync: AccountSync
   reader: BodyReader
+  actions: AccountActions
 }
 
 /** Everything the app can do with mail. Knows nothing about Electron. */
 export class MailEngine {
+  /** For the parts of Mamail that keep their own tables. Closed by stop(), and only there. */
+  readonly database: Database
   private readonly store: MailStore
+  private readonly actions: MailActions
   private readonly credentials: Credentials
   private readonly microsoft: MicrosoftAccounts
   private readonly events: EventThrottle
@@ -63,10 +76,17 @@ export class MailEngine {
 
   constructor(private readonly options: EngineOptions) {
     this.store = new MailStore(options.databaseFile)
+    this.database = this.store.db
     this.credentials = new Credentials(options.secretBox, this.store)
     this.events = new EventThrottle(options.onEvent, options.eventWindowMs ?? 400)
     this.createClient = options.createClient ?? createImapClient
     this.config = { ...DEFAULT_SYNC_CONFIG, ...options.config }
+    this.actions = new MailActions({
+      store: this.store,
+      account: (accountId) => this.runtimes.get(accountId)?.actions,
+      onMessages: (accountId) => this.mailChanged(accountId),
+      onActivity: () => this.events.emit({ type: 'activity-changed' })
+    })
     this.microsoft = new MicrosoftAccounts({
       config: {
         clientId: '',
@@ -92,7 +112,7 @@ export class MailEngine {
     await this.microsoft.stop()
     const runtimes = [...this.runtimes.values()]
     for (const { reader } of runtimes) reader.close()
-    await Promise.all(runtimes.map(({ sync }) => sync.stop()))
+    await Promise.all(runtimes.flatMap(({ sync, actions }) => [sync.stop(), actions.close()]))
     await Promise.allSettled(this.opening.values())
     this.store.close()
   }
@@ -179,8 +199,9 @@ export class MailEngine {
     this.runtimes.delete(accountId)
     runtime?.reader.close()
     this.microsoft.forget(accountId)
-    await runtime?.sync.stop()
+    await Promise.all([runtime?.sync.stop(), runtime?.actions.close()])
     this.store.removeAccount(accountId)
+    this.events.emit({ type: 'activity-changed' })
     this.events.emit({ type: 'accounts-changed' })
     this.events.emit({ type: 'folders-changed', accountId })
     this.events.emit({ type: 'messages-changed', accountId })
@@ -197,6 +218,29 @@ export class MailEngine {
 
   listMessages(query: MessageQuery): MessagePage {
     return this.store.listMessages(query)
+  }
+
+  searchMessages(input: SearchInput): MessagePage {
+    return this.store.search(input)
+  }
+
+  /** Changes mail on the server. What failed is in the result; only a request that makes no sense rejects. */
+  applyAction(input: ApplyActionInput, actor: ActivityEntry['actor']): Promise<ActionResult> {
+    return this.actions.apply(input, actor)
+  }
+
+  /** Changes back only what the action really changed. */
+  undoAction(activityId: number, actor: ActivityEntry['actor']): Promise<ActionResult> {
+    return this.actions.undo(activityId, actor)
+  }
+
+  listActivity(): ActivityEntry[] {
+    return this.actions.list()
+  }
+
+  private mailChanged(accountId: number): void {
+    this.events.emit({ type: 'messages-changed', accountId })
+    this.events.emit({ type: 'folders-changed', accountId })
   }
 
   async getMessage(messageId: number): Promise<MessageDetail> {
@@ -221,7 +265,11 @@ export class MailEngine {
 
     let source: Buffer | null
     try {
-      source = await runtime.reader.read(this.store.locations(messageId))
+      const before = this.store.locations(messageId)
+      source = await runtime.reader.read(before)
+      // An action may have moved the message while it was being looked for.
+      const now = source ? before : this.store.locations(messageId)
+      if (JSON.stringify(now) !== JSON.stringify(before)) source = await runtime.reader.read(now)
     } catch (error) {
       const provider = this.store.getAccount(message.accountId)?.provider
       throw new UserError(`The message could not be downloaded. ${describeFailure(error, provider).message}`)
@@ -262,7 +310,7 @@ export class MailEngine {
   private async restartAccount(accountId: number): Promise<Account> {
     const old = this.runtimes.get(accountId)
     old?.reader.close()
-    await old?.sync.stop()
+    await Promise.all([old?.sync.stop(), old?.actions.close()])
     // The account or the whole app may have been closed while waiting.
     const account = this.requireAccount(accountId)
     if (!this.stopped) this.startAccount(account)
@@ -281,16 +329,29 @@ export class MailEngine {
             password: await this.credentials.load(accountId)
           })
 
+    const lock = new Lock()
     const runtime: Runtime = {
       status: 'idle',
       lastError: null,
       reader: new BodyReader(connect),
+      actions: new AccountActions({
+        accountId,
+        provider: account.provider,
+        store: this.store,
+        lock,
+        createClient: connect,
+        timeouts: { ...DEFAULT_ACTION_TIMEOUTS, ...this.options.actionTimeouts },
+        onChange: () => this.mailChanged(accountId),
+        syncNow: () => runtime.sync.syncNow(),
+        findStrays: () => runtime.sync.findStrays()
+      }),
       sync: new AccountSync({
         accountId,
         provider: account.provider,
         store: this.store,
         config: this.config,
         createClient: connect,
+        lock,
         onStatus: (status, error, syncedAt) => {
           // Keep showing the last error while retrying, until a sync really succeeds.
           if (status !== 'syncing') runtime.lastError = error

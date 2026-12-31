@@ -1,6 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { MICROSOFT_SCOPES, microsoftIssuer, type MicrosoftConfig } from './config'
-import { describeOAuthError, NOT_SET_UP, OAuthError, SignInCancelled } from './errors'
+import {
+  describeOAuthError,
+  NO_PUBLIC_CLIENT,
+  NOT_SET_UP,
+  OAuthError,
+  SignInCancelled,
+  type OAuthErrorAnswer
+} from './errors'
 import { openLoopback, sameSecret } from './loopback'
 
 const REQUEST_TIMEOUT = 20_000
@@ -41,17 +49,22 @@ function parseJson(text: string): Json | null {
   }
 }
 
-/** Sends one request to the token endpoint. Its answer is trusted because it comes over verified TLS. */
-async function post(config: MicrosoftConfig, form: Record<string, string>, signal: AbortSignal): Promise<Json> {
+/** Sends one request to Microsoft. The answer is trusted because it comes over verified TLS. */
+async function request(
+  config: MicrosoftConfig,
+  endpoint: string,
+  form: Record<string, string>,
+  signal: AbortSignal
+): Promise<{ body: Json } | { refused: OAuthErrorAnswer }> {
   if (!config.clientId) throw new OAuthError('server', NOT_SET_UP)
   let response: Response
   let text: string
   try {
-    response = await fetch(config.endpoints.token, {
+    response = await fetch(endpoint, {
       method: 'POST',
       redirect: 'error',
       headers: { accept: 'application/json' },
-      body: new URLSearchParams({ client_id: config.clientId, scope: MICROSOFT_SCOPES, ...form }),
+      body: new URLSearchParams({ client_id: config.clientId, ...form }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT)])
     })
     text = await response.text()
@@ -60,17 +73,25 @@ async function post(config: MicrosoftConfig, form: Record<string, string>, signa
     throw new OAuthError('network', 'Microsoft could not be reached. Check your internet connection.')
   }
   const body = parseJson(text)
-  if (response.ok && body) return body
+  if (response.ok && body) return { body }
   const error = asText(body?.error)
   // A proxy or a Wi-Fi login page can answer too, which says nothing about the sign-in.
   if (response.status >= 500 || response.status === 429 || !body || !error) {
     throw new OAuthError('server', 'Microsoft sign-in is not available right now. Mamail will try again.')
   }
-  throw describeOAuthError({
-    error,
-    description: asText(body.error_description) ?? undefined,
-    codes: Array.isArray(body.error_codes) ? body.error_codes.filter((code) => typeof code === 'number') : undefined
-  })
+  return {
+    refused: {
+      error,
+      description: asText(body.error_description) ?? undefined,
+      codes: Array.isArray(body.error_codes) ? body.error_codes.filter((code) => typeof code === 'number') : undefined
+    }
+  }
+}
+
+async function requestTokens(config: MicrosoftConfig, form: Record<string, string>, signal: AbortSignal): Promise<Json> {
+  const answer = await request(config, config.endpoints.token, { scope: MICROSOFT_SCOPES, ...form }, signal)
+  if ('refused' in answer) throw describeOAuthError(answer.refused)
+  return answer.body
 }
 
 function toTokens(body: Json): TokenSet {
@@ -88,7 +109,8 @@ export const refreshTokens = async (
   config: MicrosoftConfig,
   refreshToken: string,
   signal: AbortSignal
-): Promise<TokenSet> => toTokens(await post(config, { grant_type: 'refresh_token', refresh_token: refreshToken }, signal))
+): Promise<TokenSet> =>
+  toTokens(await requestTokens(config, { grant_type: 'refresh_token', refresh_token: refreshToken }, signal))
 
 const isAddress = (value: string | null): value is string =>
   value !== null && value.length <= 320 && /^[^\s@\u0000-\u001f\u007f]+@[^\s@\u0000-\u001f\u007f]+\.[^\s@\u0000-\u001f\u007f]+$/.test(value)
@@ -96,15 +118,19 @@ const isAddress = (value: string | null): value is string =>
 /**
  * Reads an ID token that came directly from the token endpoint. The TLS connection vouches for it
  * (OpenID Connect Core 3.1.3.7), so the signature is not checked, but it must be meant for this sign-in.
+ *
+ * nonce is null for the sign-in with a code, where no request could carry one. A nonce ties a token to
+ * the browser session that started the sign-in; there the device code does it. Only this process knows
+ * the device code, and the token is the direct answer to it. Everything else is checked the same way.
  */
-export function readIdToken(token: string | null, clientId: string, nonce: string, now = Date.now()): Identity {
+export function readIdToken(token: string | null, clientId: string, nonce: string | null, now = Date.now()): Identity {
   const invalid = new OAuthError('server', 'Microsoft sent an answer that does not belong to this sign-in. Try again.')
   const claims = parseJson(Buffer.from(token?.split('.')[1] ?? '', 'base64url').toString('utf8'))
   if (!claims) throw invalid
   const tenant = asText(claims.tid)
   const user = asText(claims.oid) ?? asText(claims.sub)
   if (claims.aud !== clientId || !tenant || !user || claims.iss !== microsoftIssuer(tenant)) throw invalid
-  if (!sameSecret(asText(claims.nonce) ?? '', nonce)) throw invalid
+  if (nonce !== null && !sameSecret(asText(claims.nonce) ?? '', nonce)) throw invalid
   if (typeof claims.exp !== 'number' || claims.exp * 1000 <= now - CLOCK_SKEW) {
     throw new OAuthError('server', "The sign-in from Microsoft is already out of date. Check that your computer's clock is right.")
   }
@@ -126,8 +152,91 @@ export interface AuthorizeOptions {
   chooseAccount: boolean
 }
 
+function toSignedIn(body: Json, config: MicrosoftConfig, nonce: string | null): SignedIn {
+  const identity = readIdToken(asText(body.id_token), config.clientId, nonce)
+  const tokens = toTokens(body)
+  const scope = asText(body.scope)
+  if (!tokens.refreshToken || (scope && !/IMAP\.AccessAsUser\.All/i.test(scope))) {
+    throw new OAuthError('server', 'Microsoft did not give Mamail permission to read this mailbox. Try again and accept every permission.')
+  }
+  return { identity, tokens: { ...tokens, refreshToken: tokens.refreshToken } }
+}
+
+/** Opens Microsoft's sign-in and waits for the user to finish there. */
+export function authorize(config: MicrosoftConfig, options: AuthorizeOptions, signal: AbortSignal): Promise<SignedIn> {
+  return config.onDeviceCode
+    ? authorizeWithCode(config, config.onDeviceCode, signal)
+    : authorizeInBrowser(config, options, signal)
+}
+
+const MAX_CODE_LIFETIME = 15 * 60
+const MAX_POLL_INTERVAL = 60
+
+const TOO_LATE = 'The sign-in was not finished in time, so it was stopped. Try again.'
+
+const seconds = (value: unknown, fallback: number, max: number): number =>
+  typeof value === 'number' && value > 0 ? Math.min(value, max) : fallback
+
+/**
+ * Device authorization flow (RFC 8628) for a server. Microsoft offers no way to suggest an account
+ * here; whether the right one signed in is checked afterwards, as in the other flow.
+ * https://learn.microsoft.com/entra/identity-platform/v2-oauth2-device-code
+ */
+async function authorizeWithCode(
+  config: MicrosoftConfig,
+  showCode: NonNullable<MicrosoftConfig['onDeviceCode']>,
+  signal: AbortSignal
+): Promise<SignedIn> {
+  const explain = (refused: OAuthErrorAnswer): OAuthError =>
+    refused.codes?.includes(7000218) || ['invalid_client', 'unauthorized_client'].includes(refused.error)
+      ? new OAuthError('server', NO_PUBLIC_CLIENT)
+      : describeOAuthError(refused)
+
+  const started = await request(config, config.endpoints.deviceCode, { scope: MICROSOFT_SCOPES }, signal)
+  if ('refused' in started) throw explain(started.refused)
+  const deviceCode = asText(started.body.device_code)
+  const userCode = asText(started.body.user_code)
+  const verificationUrl = asText(started.body.verification_uri)
+  if (!deviceCode || !userCode || !verificationUrl || !URL.canParse(verificationUrl) || new URL(verificationUrl).protocol !== 'https:') {
+    throw new OAuthError('server', 'Microsoft sent an incomplete answer. Try again.')
+  }
+  const deadline = Date.now() + seconds(started.body.expires_in, MAX_CODE_LIFETIME, MAX_CODE_LIFETIME) * 1000
+  let interval = seconds(started.body.interval, 5, MAX_POLL_INTERVAL)
+  showCode({ userCode, verificationUrl })
+
+  for (;;) {
+    try {
+      await sleep(interval * 1000, undefined, { signal })
+    } catch {
+      throw new SignInCancelled()
+    }
+    if (Date.now() >= deadline) throw new OAuthError('server', TOO_LATE)
+    let answer: Awaited<ReturnType<typeof request>>
+    try {
+      answer = await request(
+        config,
+        config.endpoints.token,
+        { grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: deviceCode },
+        signal
+      )
+    } catch (error) {
+      if (!(error instanceof OAuthError)) throw error
+      // Microsoft could not be reached. The code is still valid, so ask again, but less often.
+      interval = Math.min(interval * 2, MAX_POLL_INTERVAL)
+      continue
+    }
+    if ('body' in answer) return toSignedIn(answer.body, config, null)
+    const { error } = answer.refused
+    if (error === 'authorization_pending') continue
+    if (error === 'slow_down') interval = Math.min(interval + 5, MAX_POLL_INTERVAL)
+    else if (error === 'expired_token') throw new OAuthError('server', TOO_LATE)
+    else if (error === 'authorization_declined') throw describeOAuthError({ ...answer.refused, error: 'access_denied' })
+    else throw explain(answer.refused)
+  }
+}
+
 /** Authorization code flow with PKCE for a public client, in the system browser. */
-export async function authorize(
+async function authorizeInBrowser(
   config: MicrosoftConfig,
   { loginHint, chooseAccount }: AuthorizeOptions,
   signal: AbortSignal
@@ -160,7 +269,7 @@ export async function authorize(
     if (answer.error) {
       throw describeOAuthError({ error: answer.error, description: answer.description ?? undefined })
     }
-    const body = await post(
+    const body = await requestTokens(
       config,
       {
         grant_type: 'authorization_code',
@@ -170,13 +279,7 @@ export async function authorize(
       },
       signal
     )
-    const identity = readIdToken(asText(body.id_token), config.clientId, nonce)
-    const tokens = toTokens(body)
-    const scope = asText(body.scope)
-    if (!tokens.refreshToken || (scope && !/IMAP\.AccessAsUser\.All/i.test(scope))) {
-      throw new OAuthError('server', 'Microsoft did not give Mamail permission to read this mailbox. Try again and accept every permission.')
-    }
-    return { identity, tokens: { ...tokens, refreshToken: tokens.refreshToken } }
+    return toSignedIn(body, config, nonce)
   } finally {
     loopback.close()
   }

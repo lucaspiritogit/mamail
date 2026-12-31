@@ -5,6 +5,7 @@ import { plainError, settle } from '../lib/result'
 import { Dialog } from './Dialog'
 import { MicrosoftSignIn } from './MicrosoftSignIn'
 import { SafeLink } from './SafeLink'
+import { useWebClient } from './WebGate'
 
 interface AddAccountDialogProps {
   onClose: () => void
@@ -35,6 +36,7 @@ function toSettings(form: ServerForm): ServerSettings {
 
 export function AddAccountDialog({ onClose, onAdded }: AddAccountDialogProps) {
   const api = useApi()
+  const isWeb = useWebClient() !== null
   const [step, setStep] = useState<Step>('email')
   const [email, setEmail] = useState('')
   const [found, setFound] = useState<DiscoveredSettings>(NOTHING_FOUND)
@@ -209,8 +211,10 @@ export function AddAccountDialog({ onClose, onAdded }: AddAccountDialogProps) {
             onBack={back}
           >
             <p>
-              Your browser opens a Microsoft page where you sign in as {email.trim()} and allow Mamail to read
-              your mail. Mamail never sees your password.
+              {isWeb
+                ? `Mamail shows you a code to enter on Microsoft’s page. There you sign in as ${email.trim()} and allow Mamail to read your mail.`
+                : `Your browser opens a Microsoft page where you sign in as ${email.trim()} and allow Mamail to read your mail.`}
+              {' '}Mamail never sees your password.
             </p>
             <label className="field">
               <span>Account name</span>

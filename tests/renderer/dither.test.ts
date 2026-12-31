@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ROW_HEIGHT } from '../../src/renderer/src/components/MessageList'
 import { BAYER, dotPixels, isDotSet } from '../../src/renderer/src/lib/dither'
-import { nestDot } from '../../src/renderer/src/lib/nest'
+import { BLINK, nestPixel, PALETTE, SIZE } from '../../src/renderer/src/lib/nest'
 
 describe('dither', () => {
   it('uses every threshold of the matrix once, so that shades are even', () => {
@@ -15,11 +15,34 @@ describe('dither', () => {
   it('sizes dots in whole device pixels at every display scale', () => {
     expect([1, 1.25, 1.5, 1.75, 2, 3].map(dotPixels)).toEqual([2, 3, 3, 4, 4, 6])
   })
+})
+
+describe('the picture of the nest', () => {
+  const pixels = Array.from({ length: SIZE * SIZE }, (_, index) => [index % SIZE, Math.floor(index / SIZE)] as const)
+
+  it('only uses colors of the palette', () => {
+    const keys = new Set(pixels.flatMap(([x, y]) => [nestPixel(x, y), nestPixel(x, y, true)]))
+    keys.delete(null)
+    expect([...keys].filter((key) => !(key! in PALETTE))).toEqual([])
+    expect(keys.size).toBe(Object.keys(PALETTE).length)
+  })
+
+  it('fits its size', () => {
+    expect(nestPixel(-1, 45)).toBeNull()
+    for (let index = 0; index < SIZE; index++) {
+      expect(nestPixel(index, SIZE)).toBeNull()
+      expect(nestPixel(SIZE, index)).toBeNull()
+    }
+  })
 
   it('only changes the eye when the bird blinks', () => {
-    expect(nestDot(-0.335, -0.35, 0.011).tone).toBe(0)
-    expect(nestDot(-0.335, -0.35, 0.011, true).tone).toBeGreaterThan(0.5)
-    expect(nestDot(0, 0.62, 0.011, true)).toEqual(nestDot(0, 0.62, 0.011))
+    const changed = pixels.filter(([x, y]) => nestPixel(x, y) !== nestPixel(x, y, true))
+    expect(changed.length).toBeGreaterThan(8)
+    // Nest.tsx only redraws the area of BLINK.
+    for (const [x, y] of changed) {
+      expect(x >= BLINK.x && x < BLINK.x + 4 && y >= BLINK.y && y < BLINK.y + 4).toBe(true)
+    }
+    expect(pixels.filter(([x, y]) => nestPixel(x, y, true) === 'W')).toEqual([])
   })
 })
 

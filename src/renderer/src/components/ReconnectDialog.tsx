@@ -4,6 +4,7 @@ import { useApi } from '../api'
 import { plainError, settle } from '../lib/result'
 import { Dialog } from './Dialog'
 import { MicrosoftSignIn } from './MicrosoftSignIn'
+import { usePlace, useWebClient } from './WebGate'
 
 interface ReconnectDialogProps {
   account: Account
@@ -17,6 +18,8 @@ export const reconnectLabel = (account: Account): string =>
 /** Gives an account a new login in place, so that its mail does not have to be downloaded again. */
 export function ReconnectDialog({ account, onClose, onDone }: ReconnectDialogProps) {
   const api = useApi()
+  const isWeb = useWebClient() !== null
+  const place = usePlace()
   return (
     <Dialog title={`${reconnectLabel(account)}: ${account.label}`} onClose={onClose}>
       {account.signIn === 'microsoft' ? (
@@ -28,8 +31,10 @@ export function ReconnectDialog({ account, onClose, onDone }: ReconnectDialogPro
           onClose={onClose}
         >
           <p>
-            Your browser opens a Microsoft page where you sign in as {account.email}.
-            The mail that is already on this computer stays.
+            {isWeb
+              ? `Mamail shows you a code to enter on Microsoft’s page. There you sign in as ${account.email}.`
+              : `Your browser opens a Microsoft page where you sign in as ${account.email}.`}
+            {' '}The mail that is already on {place} stays.
           </p>
         </MicrosoftSignIn>
       ) : (
@@ -43,6 +48,7 @@ const USES_APP_PASSWORD = new Set(['gmail', 'yahoo', 'icloud'])
 
 function PasswordForm({ account, onClose, onDone }: ReconnectDialogProps) {
   const api = useApi()
+  const place = usePlace()
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -78,7 +84,7 @@ function PasswordForm({ account, onClose, onDone }: ReconnectDialogProps) {
     <form onSubmit={(event) => void save(event)}>
       <p>
         Enter the current password for {account.email}. It is checked before it is saved,
-        and the mail that is already on this computer stays.
+        and the mail that is already on {place} stays.
       </p>
       {USES_APP_PASSWORD.has(account.provider) && (
         <div className="hint"><p>This provider needs an app password, not your normal password.</p></div>

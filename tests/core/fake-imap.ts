@@ -41,6 +41,9 @@ export const READ_ONLY_COMMANDS = new Set([
   'LOGOUT'
 ])
 
+/** What an action may send on top of that. */
+export const WRITING_COMMANDS = new Set([...READ_ONLY_COMMANDS, 'SELECT', 'UID STORE', 'UID MOVE'])
+
 const quote = (text: string | null): string => (text === null ? 'NIL' : `"${text.replace(/(["\\])/g, '\\$1')}"`)
 
 const inSet = (set: string, uid: number, highest: number): boolean =>
@@ -63,6 +66,22 @@ export class FakeImap {
   usernames: string[] | null = null
   /** Accept connections but refuse this command with NO. */
   refuse: string | null = null
+  /** Refuse this command for one mailbox only: the open one, or the one being opened. */
+  refuseIn: { command: string; path: string } | null = null
+  /** Cut the connection at this command, once: before doing it, or after doing it but before the answer. */
+  cut: { command: string; when: 'before' | 'after' } | null = null
+  /** Never answer this command. */
+  ignore: string | null = null
+  /** How UID MOVE reports the new UIDs. */
+  copyUid: 'tagged' | 'untagged' | 'none' = 'tagged'
+  /** UID MOVE does the first message only and then answers NO. */
+  partialMove = false
+  /** Gmail forgets the labels of a message in the trash. */
+  forgetLabels = false
+  /** Paths that SELECT opens read-only. */
+  readonly locked = new Set<string>()
+  private readonly labels = new Map<string, string[]>()
+  private readonly readOnly = new WeakSet<Socket>()
   private modseq = 1
   private readonly sockets = new Set<Socket>()
   private readonly server: Server
@@ -122,6 +141,44 @@ export class FakeImap {
     box.vanished.push({ uid, modseq: ++this.modseq })
   }
 
+  private get isGmail(): boolean {
+    return this.capabilities.includes('X-GM-EXT-1')
+  }
+
+  private pathOf(attribute: string): string | undefined {
+    return [...this.mailboxes].find(([, box]) => box.attributes.includes(attribute))?.[0]
+  }
+
+  /** Returns the UID in the target. On Gmail a folder is a label, All Mail has everything, and trash is exclusive. */
+  private moveOne(source: string, uid: number, target: string): number {
+    const message = this.mailboxes.get(source)!.messages.find((entry) => entry.uid === uid)!
+    const put = (path: string): number => {
+      const { uid: _uid, modseq: _modseq, flags, ...rest } = message
+      const there = this.isGmail && this.mailboxes.get(path)!.messages.find((entry) => entry.gmailId === message.gmailId)
+      return there ? there.uid : this.add(path, { ...rest, flags: [...flags] }).uid
+    }
+    if (!this.isGmail) {
+      this.expunge(source, uid)
+      return put(target)
+    }
+    const all = this.pathOf('\\All')!
+    const trash = this.pathOf('\\Trash')
+    if (target === trash) {
+      const places = [...this.mailboxes].flatMap(([path, box]) =>
+        box.messages.filter((entry) => entry.gmailId === message.gmailId).map((entry) => ({ path, uid: entry.uid }))
+      )
+      this.labels.set(message.gmailId!, places.map(({ path }) => path).filter((path) => path !== source && path !== all))
+      for (const place of places) this.expunge(place.path, place.uid)
+      return put(target)
+    }
+    if (source !== all) this.expunge(source, uid)
+    if (source === trash) {
+      put(all)
+      if (!this.forgetLabels) for (const label of this.labels.get(message.gmailId!) ?? []) put(label)
+    }
+    return put(target)
+  }
+
   private serve(socket: Socket): void {
     this.sockets.add(socket)
     socket.on('error', () => {})
@@ -146,8 +203,20 @@ export class FakeImap {
     this.commands.push(name === 'LOGIN' || name === 'AUTHENTICATE' ? name : `${name} ${rest}`.trim())
     const send = (text: string): void => void socket.write(`${text}\r\n`, 'latin1')
     const ok = (text = 'done'): void => send(`${tag} OK ${text}`)
-    if (this.refuse === name) {
+    const openPath = [...this.mailboxes].find(([, entry]) => entry === box)?.[0]
+    const named = /^"?([^"(]+?)"?(?: \(|$)/.exec(rest)?.[1]
+    const refusedHere =
+      this.refuseIn?.command === name &&
+      this.refuseIn.path === (name === 'SELECT' || name === 'EXAMINE' ? named : openPath)
+    if (this.refuse === name || refusedHere) {
       send(`${tag} NO refused`)
+      return box
+    }
+    if (this.ignore === name) return box
+    const cut = this.cut?.command === name ? this.cut.when : null
+    if (cut) this.cut = null
+    if (cut === 'before') {
+      socket.destroy()
       return box
     }
 
@@ -204,10 +273,66 @@ export class FakeImap {
         send(`* OK [UIDVALIDITY ${opened.uidValidity}] ok`)
         send(`* OK [UIDNEXT ${opened.uidNext}] ok`)
         if (this.capabilities.includes('CONDSTORE')) send(`* OK [HIGHESTMODSEQ ${this.modseq}] ok`)
-        ok(name === 'EXAMINE' ? '[READ-ONLY] done' : '[READ-WRITE] done')
+        const readOnly = name === 'EXAMINE' || this.locked.has(path)
+        if (readOnly) this.readOnly.add(socket)
+        else this.readOnly.delete(socket)
+        ok(readOnly ? '[READ-ONLY] done' : '[READ-WRITE] done')
         return opened
       }
+      case 'UID STORE': {
+        const [, set, sign, list] = /^(\S+) ([+-])FLAGS(?:\.SILENT)? \(([^)]*)\)$/.exec(rest) ?? []
+        if (!set || this.readOnly.has(socket)) {
+          send(`${tag} NO not allowed`)
+          return box
+        }
+        const highest = Math.max(0, ...box!.messages.map((entry) => entry.uid))
+        box!.messages.forEach((message, index) => {
+          if (!inSet(set, message.uid, highest)) return
+          const same = this.isGmail
+            ? [...this.mailboxes.values()].flatMap((entry) => entry.messages).filter((entry) => entry.gmailId === message.gmailId)
+            : [message]
+          for (const entry of same) {
+            for (const flag of list!.split(' ')) sign === '+' ? entry.flags.add(flag) : entry.flags.delete(flag)
+            entry.modseq = ++this.modseq
+          }
+          if (cut !== 'after') send(`* ${index + 1} FETCH (UID ${message.uid} FLAGS (${[...message.flags].join(' ')}))`)
+        })
+        if (cut === 'after') socket.destroy()
+        else ok()
+        return box
+      }
+      case 'UID MOVE': {
+        const [, set, path] = /^(\S+) "?([^"]+)"?$/.exec(rest) ?? []
+        const supported = this.accessTokens !== null || this.capabilities.includes('MOVE')
+        if (!supported || !this.mailboxes.has(path!) || this.readOnly.has(socket)) {
+          send(`${tag} NO not possible`)
+          return box
+        }
+        const highest = Math.max(0, ...box!.messages.map((entry) => entry.uid))
+        const uids = box!.messages.map((entry) => entry.uid).filter((uid) => inSet(set!, uid, highest))
+        const pairs = (this.partialMove ? uids.slice(0, 1) : uids).map((uid) => [uid, this.moveOne(openPath!, uid, path!)])
+        if (cut === 'after') {
+          socket.destroy()
+          return box
+        }
+        if (this.partialMove) {
+          send(`${tag} NO [LIMIT] stopped halfway`)
+          return box
+        }
+        const code = `[COPYUID ${this.mailboxes.get(path!)!.uidValidity} ${pairs.map(([from]) => from).join(',')} ${pairs.map(([, to]) => to).join(',')}]`
+        if (this.copyUid === 'untagged') send(`* OK ${code} moved`)
+        for (const _ of pairs) if (this.pathOf('\\All') !== openPath || !this.isGmail) send('* 1 EXPUNGE')
+        ok(this.copyUid === 'tagged' && pairs.length > 0 ? `${code} done` : 'done')
+        return box
+      }
       case 'UID SEARCH': {
+        const header = /HEADER "?message-id"? "?([^"]+)"?/i.exec(rest)?.[1]
+        if (header) {
+          const hits = box!.messages.filter((entry) => entry.messageId?.includes(header)).map((entry) => entry.uid)
+          send(`* SEARCH ${hits.join(' ')}`.trim())
+          ok()
+          return box
+        }
         const set = /UID (\S+)/.exec(rest)?.[1] ?? '1:*'
         const highest = Math.max(0, ...box!.messages.map((entry) => entry.uid))
         const found = box!.messages.filter((entry) => inSet(set, entry.uid, highest)).map((entry) => entry.uid)

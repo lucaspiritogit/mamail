@@ -20,6 +20,7 @@ export function SafeLink({ url, children, onHover }: SafeLinkProps) {
   return (
     <a
       href={safe}
+      rel="noopener noreferrer"
       title={onHover ? undefined : safe}
       draggable={false}
       onClick={open}

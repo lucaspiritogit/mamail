@@ -3,6 +3,7 @@ import type { Account } from '@shared/types'
 import { useApi } from '../api'
 import { plainError, settle } from '../lib/result'
 import { Dialog } from './Dialog'
+import { usePlace } from './WebGate'
 
 interface RemoveAccountDialogProps {
   account: Account
@@ -12,6 +13,7 @@ interface RemoveAccountDialogProps {
 
 export function RemoveAccountDialog({ account, onClose, onRemoved }: RemoveAccountDialogProps) {
   const api = useApi()
+  const place = usePlace()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -27,7 +29,7 @@ export function RemoveAccountDialog({ account, onClose, onRemoved }: RemoveAccou
   return (
     <Dialog title={`Remove ${account.label}?`} onClose={() => !busy && onClose()}>
       <p>
-        This removes {account.email} and its downloaded messages from this computer.
+        This removes {account.email} and its downloaded messages from {place}.
         Mail on the server is not affected, and you can add the account again later.
       </p>
       {error && <p className="form-error" role="alert">{error}</p>}

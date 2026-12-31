@@ -9,6 +9,7 @@ import type {
 import { ApiContext } from '../../src/renderer/src/api'
 import { App } from '../../src/renderer/src/App'
 import { connectLinks } from '../../src/renderer/src/components/EmailFrame'
+import { defaults } from './harness'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -35,6 +36,7 @@ let messages: MessageSummary[]
 
 function api(change: Partial<MamailApi> = {}): MamailApi {
   return {
+    ...defaults,
     discoverSettings: async () => ok(discovered),
     addAccount: async () => ok(account),
     signInWithMicrosoft: async () => ok({ status: 'done' as const, account }),

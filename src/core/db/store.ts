@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3'
 import type {
+  ActivityEntry,
   AttachmentInfo,
   EmailAddress,
   Folder,
@@ -9,6 +10,7 @@ import type {
   MessageQuery,
   MessageSummary,
   ProviderId,
+  SearchInput,
   ServerSettings,
   SignInMethod
 } from '@shared/types'
@@ -69,6 +71,77 @@ export interface MessageLocation {
   path: string
   uid: number
   uidValidity: string | null
+}
+
+/** One place a message is stored in, with what an action needs to know about it. */
+export interface MessageCopy extends MessageLocation {
+  role: FolderRole
+  seen: boolean
+  flagged: boolean
+}
+
+/** What identifies a message, also after its UID has changed. */
+export interface MessageIdentity {
+  id: number
+  accountId: number
+  dedupeKey: string
+  /** The Message-ID header. */
+  messageId: string | null
+  subject: string
+}
+
+export interface FolderPlace {
+  id: number
+  accountId: number
+  path: string
+  name: string
+  role: FolderRole
+  uidValidity: string | null
+  lastUid: number | null
+}
+
+export interface LocalMove {
+  messageId: number
+  from: { folderId: number; uid: number }
+  /** uid is null when it is not known where the message went. */
+  to: { folderId: number; uid: number | null; uidValidity: string | null }
+  flags: string[]
+  /** Gmail: All Mail keeps a message that gets a label. */
+  keepSource: boolean
+  /** Gmail: trash and spam take a message out of every other folder. */
+  onlyThere: boolean
+}
+
+export interface ActivityUndo<T> {
+  /** Stays when the items are gone, so that removing an account also removes its subjects from the log. */
+  accounts: number[]
+  items: T[]
+}
+
+const MAX_ACTIVITY = 1000
+const MAX_ACTIVITY_AGE = 90 * 24 * 60 * 60 * 1000
+
+/** Turns words into FTS5 strings, so that nothing the user types is syntax. The last word may be incomplete. */
+export function matchExpression(text: string): string | null {
+  // A word of only punctuation has no tokens and cannot be found.
+  const words = text.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word))
+  if (words.length === 0) return null
+  return `${words.map((word) => `"${word.replaceAll('"', '""')}"`).join(' AND ')} *`
+}
+
+export function searchSql({ accountId, limit, before }: SearchInput, match: string): { text: string; args: unknown[] } {
+  return {
+    // Sorted before the folders are checked, so that a common word costs one check per listed message.
+    text: `WITH hits AS MATERIALIZED (
+        SELECT m.id, m.date FROM messages_fts CROSS JOIN messages m ON m.id = messages_fts.rowid
+        WHERE messages_fts MATCH ? ${accountId === undefined ? '' : 'AND m.account_id = ?'}
+          ${before ? 'AND (m.date, m.id) < (?, ?)' : ''}
+        ORDER BY m.date DESC, m.id DESC)
+      SELECT id FROM hits WHERE EXISTS (
+        SELECT 1 FROM message_locations l JOIN folders f ON f.id = l.folder_id
+        WHERE l.message_id = hits.id AND f.role NOT IN ('trash', 'junk')) LIMIT ?`,
+    args: [match, ...(accountId === undefined ? [] : [accountId]), ...(before ? [before.date, before.id] : []), limit + 1]
+  }
 }
 
 export interface StoredBody {
@@ -146,7 +219,7 @@ export function pageSql({ view, limit, before }: MessageQuery): { text: string; 
 
 /** All SQL lives here. Synchronous, and free of Electron so it can move to a utilityProcess. */
 export class MailStore {
-  private readonly db: Database.Database
+  readonly db: Database.Database
   private readonly statements = new Map<string, Database.Statement>()
 
   constructor(file: string) {
@@ -227,6 +300,7 @@ export class MailStore {
       // Messages first: it spares the triggers from refreshing rows that are about to go.
       this.sql('DELETE FROM messages WHERE account_id = ?').run(id)
       this.sql('DELETE FROM accounts WHERE id = ?').run(id)
+      this.forgetActivity(id)
     })()
   }
 
@@ -453,6 +527,191 @@ export class MailStore {
        FROM message_locations l JOIN folders f ON f.id = l.folder_id
        WHERE l.message_id = ? ORDER BY ${ROLE_ORDER}, l.uid DESC`
     ).all(messageId) as MessageLocation[]
+  }
+
+  // Actions
+
+  private findFolder(where: string, ...args: (number | string)[]): FolderPlace | null {
+    const row = this.sql(
+      `SELECT id, account_id AS accountId, path, name, role, uidvalidity AS uidValidity, last_uid AS lastUid
+       FROM folders WHERE ${where} LIMIT 1`
+    ).get(...args) as FolderPlace | undefined
+    return row ?? null
+  }
+
+  folder(id: number): FolderPlace | null {
+    return this.findFolder('id = ?', id)
+  }
+
+  folderByRole(accountId: number, role: FolderRole): FolderPlace | null {
+    return this.findFolder('account_id = ? AND role = ?', accountId, role)
+  }
+
+  /** By path, because a folder that was gone for a while comes back with a new id. */
+  folderAt(accountId: number, { path }: { path: string }): FolderPlace | null {
+    return this.findFolder('account_id = ? AND path = ?', accountId, path)
+  }
+
+  /** Changes one flag of one copy, or of every copy, and leaves the other flags alone. */
+  setFlag(
+    messageId: number,
+    copy: { folderId: number; uid: number } | null,
+    flag: '\\Seen' | '\\Flagged',
+    on: boolean
+  ): void {
+    const rows = this.sql('SELECT folder_id AS folderId, uid, flags FROM message_locations WHERE message_id = ?').all(
+      messageId
+    ) as { folderId: number; uid: number; flags: string }[]
+    for (const { folderId, uid, flags } of rows) {
+      if (copy && (copy.folderId !== folderId || copy.uid !== uid)) continue
+      const others = flags.split(' ').filter((entry) => entry && entry.toLowerCase() !== flag.toLowerCase())
+      this.updateFlags(folderId, [{ uid, flags: on ? [...others, flag] : others }])
+    }
+  }
+
+  identity(messageId: number): MessageIdentity | null {
+    const row = this.sql(
+      `SELECT id, account_id AS accountId, dedupe_key AS dedupeKey, message_id AS messageId, subject
+       FROM messages WHERE id = ?`
+    ).get(messageId) as MessageIdentity | undefined
+    return row ?? null
+  }
+
+  messageByKey(accountId: number, dedupeKey: string): number | null {
+    const row = this.sql('SELECT id FROM messages WHERE account_id = ? AND dedupe_key = ?').get(accountId, dedupeKey)
+    return (row as { id: number } | undefined)?.id ?? null
+  }
+
+  /** Inbox first. */
+  copies(messageId: number): MessageCopy[] {
+    const rows = this.sql(
+      `SELECT l.folder_id AS folderId, f.path, f.role, l.uid, f.uidvalidity AS uidValidity, l.seen, l.flagged
+       FROM message_locations l JOIN folders f ON f.id = l.folder_id
+       WHERE l.message_id = ? ORDER BY ${ROLE_ORDER}, l.uid DESC`
+    ).all(messageId) as (Omit<MessageCopy, 'seen' | 'flagged'> & { seen: number; flagged: number })[]
+    return rows.map((row) => ({ ...row, seen: row.seen === 1, flagged: row.flagged === 1 }))
+  }
+
+  /** Repeats locally what the server has confirmed. Returns false when the message is in no known folder now. */
+  applyMove({ messageId, from, to, flags, keepSource, onlyThere }: LocalMove): boolean {
+    return this.db.transaction(() => {
+      if (!keepSource) {
+        this.sql('DELETE FROM message_locations WHERE folder_id = ? AND uid = ?').run(from.folderId, from.uid)
+      }
+      if (onlyThere) {
+        this.sql('DELETE FROM message_locations WHERE message_id = ? AND folder_id <> ?').run(messageId, to.folderId)
+      }
+      if (to.uid !== null) {
+        const columns = flagColumns(flags)
+        // Only where this UID means something: the folder has been synced and was not replaced since.
+        this.sql(
+          `INSERT INTO message_locations (folder_id, uid, message_id, date, seen, flagged, flags)
+           SELECT f.id, ?, m.id, m.date, ?, ?, ? FROM folders f JOIN messages m ON m.id = ?
+           WHERE f.id = ? AND f.uidvalidity = ? AND f.last_uid IS NOT NULL
+           ON CONFLICT (folder_id, uid) DO NOTHING`
+        ).run(to.uid, columns.seen, columns.flagged, columns.flags, messageId, to.folderId, to.uidValidity)
+      }
+      return this.sql('SELECT 1 FROM message_locations WHERE message_id = ?').get(messageId) !== undefined
+    })()
+  }
+
+  // Activity
+
+  addActivity(actor: ActivityEntry['actor'], action: ActivityEntry['action'], target: string | null): number {
+    return this.db.transaction(() => {
+      const now = Date.now()
+      const id = Number(
+        this.sql(
+          `INSERT INTO activity (at, agent_label, action, target, count, subjects_json) VALUES (?, ?, ?, ?, 0, '[]')`
+        ).run(now, actor.kind === 'agent' ? actor.label : null, action, target).lastInsertRowid
+      )
+      this.sql('DELETE FROM activity WHERE id <= ? OR at < ?').run(id - MAX_ACTIVITY, now - MAX_ACTIVITY_AGE)
+      return id
+    })()
+  }
+
+  updateActivity(id: number, count: number, subjects: string[], undo: ActivityUndo<unknown>): void {
+    this.sql('UPDATE activity SET count = ?, subjects_json = ?, undo_json = ? WHERE id = ?').run(
+      count,
+      JSON.stringify(subjects),
+      JSON.stringify(undo),
+      id
+    )
+  }
+
+  /** `undo` is what is still left to undo. */
+  saveUndo(id: number, undo: ActivityUndo<unknown>): void {
+    this.sql('UPDATE activity SET undo_json = ?, undone_at = ? WHERE id = ?').run(
+      JSON.stringify(undo),
+      undo.items.length === 0 ? Date.now() : null,
+      id
+    )
+  }
+
+  getUndo<T>(id: number): { actor: ActivityEntry['actor']; undone: boolean; undo: ActivityUndo<T> } | null {
+    const row = this.sql(
+      'SELECT agent_label AS label, undo_json AS undo, undone_at AS undoneAt FROM activity WHERE id = ?'
+    ).get(id) as { label: string | null; undo: string | null; undoneAt: number | null } | undefined
+    if (!row) return null
+    return {
+      actor: row.label === null ? { kind: 'user' } : { kind: 'agent', label: row.label },
+      undone: row.undoneAt !== null,
+      undo: row.undo ? (JSON.parse(row.undo) as ActivityUndo<T>) : { accounts: [], items: [] }
+    }
+  }
+
+  listActivity(): ActivityEntry[] {
+    const rows = this.sql(
+      `SELECT id, at, agent_label AS label, action, target, count, subjects_json AS subjects, undone_at AS undoneAt,
+         COALESCE(json_array_length(undo_json, '$.items'), 0) AS undoable
+       FROM activity ORDER BY id DESC LIMIT 100`
+    ).all() as (Pick<ActivityEntry, 'id' | 'at' | 'action' | 'target' | 'count'> & {
+      label: string | null
+      subjects: string
+      undoneAt: number | null
+      undoable: number
+    })[]
+    return rows.map(({ label, subjects, undoneAt, undoable, ...entry }) => ({
+      ...entry,
+      actor: label === null ? { kind: 'user' } : { kind: 'agent', label },
+      subjects: JSON.parse(subjects) as string[],
+      canUndo: undoneAt === null && undoable > 0,
+      undone: undoneAt !== null
+    }))
+  }
+
+  /** Removing an account also removes what the log knows about its mail. */
+  private forgetActivity(accountId: number): void {
+    const rows = this.sql('SELECT id, undo_json AS undo FROM activity WHERE undo_json IS NOT NULL').all() as {
+      id: number
+      undo: string
+    }[]
+    for (const { id, undo } of rows) {
+      const { accounts, items } = JSON.parse(undo) as ActivityUndo<{ accountId: number }>
+      if (!accounts.includes(accountId)) continue
+      const rest = accounts.filter((other) => other !== accountId)
+      if (rest.length === 0) {
+        this.sql('DELETE FROM activity WHERE id = ?').run(id)
+      } else {
+        const left = { accounts: rest, items: items.filter((item) => item.accountId !== accountId) }
+        this.sql(`UPDATE activity SET undo_json = ?, subjects_json = '[]' WHERE id = ?`).run(JSON.stringify(left), id)
+      }
+    }
+  }
+
+  // Search
+
+  search(input: SearchInput): MessagePage {
+    const match = matchExpression(input.text)
+    if (!match) return { messages: [], next: null }
+    const { text, args } = searchSql(input, match)
+    const ids = this.sql(text).pluck().all(...args) as number[]
+    const messages = ids.slice(0, input.limit).map((id): MessageSummary => {
+      const { to: _to, cc: _cc, ...summary } = this.getMessage(id)!
+      return summary
+    })
+    const last = messages[messages.length - 1]
+    return { messages, next: ids.length > input.limit && last ? { date: last.date, id: last.id } : null }
   }
 
   getBody(messageId: number): StoredBody | null {

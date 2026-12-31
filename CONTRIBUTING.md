@@ -8,7 +8,9 @@ Issues and pull requests are welcome. For larger changes, open an issue first.
 
 Good to know:
 
-- `src/main` is the mail engine, `src/renderer` the interface, `src/shared/types.ts` the contract between them.
+- `src/core` is the mail engine, `src/server` and `src/main` run it, and `src/renderer` is the interface.
+  See [docs/architecture.md](docs/architecture.md).
+- `npm run dev:server` starts the server and web client for development.
 - Tests use a fake mail server. Never commit real mail, addresses or credentials.
 - Email content is hostile input. Changes to the sanitizer, the message frame or a content security policy need tests.
 - Never edit an existing database migration; add a new one.

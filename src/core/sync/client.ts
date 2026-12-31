@@ -8,8 +8,9 @@ export type ImapLogin = { server: ServerSettings; username: string } & (
 )
 
 /**
- * The only part of imapflow the app may use. Everything that could change mail on the server
- * (append, store, move, delete, create...) is left out, so using it does not compile.
+ * The only part of imapflow that sync and reading may use. Everything that could change mail on the
+ * server (append, store, move, delete, create...) is left out, so using it does not compile. The few
+ * changes a user can ask for go through WritingImapClient in src/core/actions.
  */
 export type ReadOnlyImapClient = Pick<
   ImapFlow,

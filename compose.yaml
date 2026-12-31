@@ -1,0 +1,29 @@
+# Settings come from .env, see .env.example and docs/self-hosting.md.
+services:
+  mamail:
+    build: .
+    image: mamail
+    restart: unless-stopped
+    init: true
+    # Only this computer can connect. A reverse proxy with HTTPS makes it reachable from elsewhere.
+    ports:
+      - "127.0.0.1:${MAMAIL_PORT:-8425}:8425"
+    environment:
+      MAMAIL_PUBLIC_URL: ${MAMAIL_PUBLIC_URL:?Set MAMAIL_PUBLIC_URL in .env, see .env.example}
+      MAMAIL_INSECURE_ALLOW_HTTP: ${MAMAIL_INSECURE_ALLOW_HTTP:-false}
+      MAMAIL_TRUSTED_PROXY: ${MAMAIL_TRUSTED_PROXY:-}
+      MAMAIL_ALLOW_PRIVATE_IMAP: ${MAMAIL_ALLOW_PRIVATE_IMAP:-false}
+      MAMAIL_SECRET_KEY: ${MAMAIL_SECRET_KEY:-}
+      MAMAIL_MS_CLIENT_ID: ${MAMAIL_MS_CLIENT_ID:-}
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  data:

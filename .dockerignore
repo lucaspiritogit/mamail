@@ -1,0 +1,14 @@
+.git
+.github
+.env*
+node_modules
+out
+dist
+docs
+tests
+*.log
+*.db
+*.db-*
+secret.key
+compose*.yaml
+Dockerfile

@@ -1,18 +1,25 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { Account, Folder, FolderRole, MessageView } from '@shared/types'
 import { formatAgo } from '../lib/format'
 import { viewKey } from '../lib/messageList'
 import { plainError } from '../lib/result'
 import { Glyph, Spinner } from './Marks'
 import { reconnectLabel } from './ReconnectDialog'
+import { useWebClient } from './WebGate'
 import { Wordmark } from './Wordmark'
 
 interface SidebarProps {
   accounts: Account[]
   folders: Folder[]
-  view: MessageView
+  /** Null while something else than a mailbox is shown. */
+  view: MessageView | null
+  isAgentOpen: boolean
+  isAgentRunning: boolean
   now: number
   onView: (view: MessageView) => void
+  onAgent: () => void
+  /** Closes the sidebar where it covers the messages. */
+  onClose: () => void
   onAddAccount: () => void
   onReconnect: (account: Account) => void
   onRemoveAccount: (account: Account) => void
@@ -21,7 +28,8 @@ interface SidebarProps {
 const ROLE_ORDER: FolderRole[] = ['inbox', 'drafts', 'sent', 'archive', 'all', 'junk', 'trash', 'other']
 
 export function Sidebar({
-  accounts, folders, view, now, onView, onAddAccount, onReconnect, onRemoveAccount
+  accounts, folders, view, isAgentOpen, isAgentRunning, now, onView, onAgent, onClose, onAddAccount, onReconnect,
+  onRemoveAccount
 }: SidebarProps) {
   const inboxUnread = (accountId?: number): number =>
     folders
@@ -33,7 +41,7 @@ export function Sidebar({
       <button
         type="button"
         className="nav-item"
-        aria-current={viewKey(target) === viewKey(view) ? 'page' : undefined}
+        aria-current={view && viewKey(target) === viewKey(view) ? 'page' : undefined}
         onClick={() => onView(target)}
       >
         {mark && <Glyph>{mark}</Glyph>}
@@ -44,13 +52,25 @@ export function Sidebar({
   )
 
   return (
-    <nav className="sidebar" aria-label="Mailboxes">
-      <div className="brand"><Wordmark /></div>
+    <nav className="sidebar" aria-label="Mailboxes" tabIndex={-1}>
+      <div className="brand">
+        <Wordmark />
+        <button type="button" className="icon-button menu-button" aria-label="Close mailboxes" onClick={onClose}>
+          <Glyph>×</Glyph>
+        </button>
+      </div>
       <div className="sidebar-scroll">
         <ul>
           {item({ kind: 'unified', filter: 'all' }, 'All inboxes', inboxUnread(), '≡')}
           {item({ kind: 'unified', filter: 'unread' }, 'Unread', 0, '■')}
           {item({ kind: 'unified', filter: 'flagged' }, 'Starred', 0, '✱')}
+          <li className="agent-item">
+            <button type="button" className="nav-item" aria-current={isAgentOpen ? 'page' : undefined} onClick={onAgent}>
+              <Glyph>›</Glyph>
+              <span className="nav-label">Agent</span>
+              {isAgentRunning && <><Spinner /><span className="visually-hidden">Running</span></>}
+            </button>
+          </li>
         </ul>
         <h2 className="sidebar-heading">Accounts</h2>
         <ul>
@@ -80,7 +100,37 @@ export function Sidebar({
         <Glyph>[+]</Glyph>
         <span className="nav-label">Add account</span>
       </button>
+      <LogOut />
     </nav>
+  )
+}
+
+/** Only the web client has a login. */
+function LogOut() {
+  const client = useWebClient()
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (!error) return
+    const timer = setTimeout(() => setError(null), 8000)
+    return () => clearTimeout(timer)
+  }, [error])
+  if (!client) return null
+  const logOut = async (): Promise<void> => {
+    setBusy(true)
+    const problem = await client.logOut()
+    // On success this is gone already.
+    setBusy(false)
+    setError(problem)
+  }
+  return (
+    <>
+      {error && <p className="log-out-error" role="alert">{error}</p>}
+      <button type="button" className="nav-item add-account log-out" disabled={busy} onClick={() => void logOut()}>
+        <Glyph>[×]</Glyph>
+        <span className="nav-label">Log out</span>
+      </button>
+    </>
   )
 }
 

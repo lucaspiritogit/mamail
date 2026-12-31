@@ -18,7 +18,11 @@
   "scripts": {
     "predev": "install-electron",
     "dev": "electron-vite dev",
-    "build": "electron-vite build",
+    "dev:server": "vite -c vite.web.config.ts",
+    "build": "electron-vite build && npm run build:web && npm run build:server",
+    "build:web": "vite build -c vite.web.config.ts",
+    "build:server": "vite build -c vite.server.config.ts",
+    "server": "node --env-file-if-exists=.env out/server/index.mjs",
     "prestart": "install-electron",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",

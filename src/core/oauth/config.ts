@@ -10,6 +10,7 @@ import type { ServerSettings } from '@shared/types'
  * - Supported accounts: any organizational directory and personal Microsoft accounts
  * - Platform "Mobile and desktop applications" with the redirect URI http://localhost
  * - Delegated permissions: IMAP.AccessAsUser.All, offline_access, openid, email, profile
+ * - For a Mamail server also "Allow public client flows", which the sign-in with a code needs
  */
 const MICROSOFT_CLIENT_ID: string = import.meta.env.MAIN_VITE_MS_CLIENT_ID ?? ''
 
@@ -24,12 +25,14 @@ export function microsoftClientId(env: NodeJS.ProcessEnv = process.env, builtIn 
 export interface MicrosoftEndpoints {
   authorize: string
   token: string
+  deviceCode: string
   imap: ServerSettings
 }
 
 export const MICROSOFT_ENDPOINTS: MicrosoftEndpoints = {
   authorize: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
   token: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
+  deviceCode: 'https://login.microsoftonline.com/common/oauth2/v2.0/devicecode',
   imap: { host: 'outlook.office365.com', port: 993, secure: true }
 }
 
@@ -38,10 +41,20 @@ export const microsoftIssuer = (tenant: string): string => `https://login.micros
 /** Reading only. Sending would need https://outlook.office.com/SMTP.Send and a new consent. */
 export const MICROSOFT_SCOPES = 'https://outlook.office.com/IMAP.AccessAsUser.All offline_access openid email profile'
 
+export interface DeviceCode {
+  userCode: string
+  verificationUrl: string
+}
+
 export interface MicrosoftConfig {
   /** Empty when Microsoft sign-in is not set up. */
   clientId: string
   openBrowser: (url: string) => Promise<void>
+  /**
+   * Set on a server only: the redirect to localhost cannot reach it from another computer, so the user
+   * types this code on Microsoft's page instead. openBrowser and timeoutMs are not used then.
+   */
+  onDeviceCode?: (code: DeviceCode) => void
   /** Replaced in tests only. Deliberately not derived from the environment, user input or stored settings. */
   endpoints: MicrosoftEndpoints
   /** How long the user has to finish in the browser. */

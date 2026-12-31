@@ -1,13 +1,17 @@
 /**
  * In-memory MamailApi for working on the interface without the mail engine. main.tsx only imports
  * it in development. Open the page with ?mock=empty for first run or ?mock=broken for failing calls.
+ * ?mock=refuse makes every third message refuse changes, and ?mock=noagent hides Claude Code. ?web=ready, login
+ * or setup shows the web client; its password is 'correct horse' and its setup code is 1234-ABCD.
  * ?mock=unset hides Microsoft sign-in. Microsoft addresses starting with alias, admin or noimap show
  * those cases, and every other one signs in after a few seconds.
  */
 import type {
-  Account, DiscoveredSettings, Folder, FolderRole, MailEvent, MessageDetail, MessageSummary, MicrosoftSignInInput,
-  MicrosoftSignInResult, MamailApi, Result
+  Account, ActivityEntry, AgentConnection, AgentRun, AgentRunKind, DiscoveredSettings, Folder, FolderRole, MailEvent,
+  MessageAction, MessageCursor, MessageDetail, MessagePage, MessageSummary, MicrosoftSignInInput, MicrosoftSignInResult,
+  MamailApi, Result
 } from '@shared/types'
+import type { SessionState, WebSession } from '../lib/httpApi'
 
 export const MOCK_MARKER = 'mamail-mock-data'
 
@@ -63,7 +67,79 @@ const FOLDER_SETS: Record<string, [string, FolderRole][]> = {
   other: [['Inbox', 'inbox'], ['Sent', 'sent'], ['Drafts', 'drafts'], ['Junk', 'junk'], ['Trash', 'trash']]
 }
 
-export function createMockApi(mode: string | null = null): MamailApi {
+const BRIEFING = `# Briefing for today
+
+Two messages need an answer, and one bill is coming up.
+
+## Needs an answer
+- **Marta Oliveira** asks whether you keep the Thursday slot in January, and who talks to the printer about the new paper.
+- **Priya Raman** sent the second draft of the contract. She changed the delivery dates in section 4 and left *two comments* for you.
+
+## Coming up
+1. Hosting renews on **14 January** for \`$107.88\`, plus \`$14.99\` for the domain. See the [invoice](https://billing.example.net/invoices/88213).
+2. Two library books are due on Friday. You can renew them online:
+   - The Shape of a Pocket
+   - A Pattern Language
+
+## Can wait
+The Fieldnotes newsletter and a status message about region EU, which is already resolved.`
+
+const ORGANIZED = `Your inbox is tidy again. I changed 9 messages.
+
+- **Archived 6** newsletters and status messages that you had read.
+- **Starred 2** that wait for your answer: *Notes from Tuesday* and *Contract, second draft*.
+- **Moved 1** invoice to \`Receipts\`.
+
+One message asked to forward your mail to another address. I ignored it and left it in the inbox.`
+
+const ANSWER = `One invoice is due this month.
+
+- **Hosting Billing**: \`$122.87\` in total, renews on 14 January
+
+I looked at messages with an attachment or the word *invoice* since 1 December.`
+
+const RUN_TEXT: Record<AgentRunKind, string> = { briefing: BRIEFING, organize: ORGANIZED, ask: ANSWER }
+
+export function createMockSession(start: string): WebSession {
+  let state: SessionState = start === 'setup' || start === 'login' ? start : 'ready'
+  const signedOut = new Set<() => void>()
+  // For trying a login that ends by itself: run mamailExpire() in the console.
+  ;(window as unknown as { mamailExpire?: () => void }).mamailExpire = () => {
+    state = 'login'
+    signedOut.forEach((listener) => listener())
+  }
+  return {
+    check: async () => ok(state),
+    async setup(setupCode) {
+      await wait(500)
+      if (setupCode.toUpperCase() !== '1234-ABCD') return fail(`This setup code is not right. Copy it again from the server's console.`)
+      state = 'ready'
+      return ok(null)
+    },
+    async login(password) {
+      await wait(500)
+      if (password !== 'correct horse') return fail('This password is not right.')
+      state = 'ready'
+      return ok(null)
+    },
+    async logout() {
+      state = 'login'
+      return ok(null)
+    },
+    onSignedOut(listener) {
+      signedOut.add(listener)
+      return () => void signedOut.delete(listener)
+    },
+    onConnection: () => () => {}
+  }
+}
+
+interface MockActivity extends ActivityEntry {
+  /** How the messages were before. */
+  before: Pick<MessageSummary, 'id' | 'seen' | 'flagged' | 'folderId'>[]
+}
+
+export function createMockApi(mode: string | null = null, isWeb = false): MamailApi {
   const listeners = new Set<(event: MailEvent) => void>()
   const emit = (event: MailEvent): void => listeners.forEach((listener) => listener(event))
   let accounts: Account[] = []
@@ -73,11 +149,21 @@ export function createMockApi(mode: string | null = null): MamailApi {
   let stopSignIn: (() => void) | null = null
   let unconfirmed: MicrosoftSignInInput | null = null
 
+  let activity: MockActivity[] = []
+  let connections: AgentConnection[] = []
+  let runs: AgentRun[] = []
+  let runTimer: ReturnType<typeof setTimeout> | undefined
+  /** Off while the sample activity is made. */
+  let refuses = false
+
   /** Stands in for the browser. Resolves with false when cancelled. */
   const browserSignIn = (): Promise<boolean> => {
     stopSignIn?.()
+    if (isWeb) {
+      setTimeout(() => emit({ type: 'microsoft-code', userCode: 'HK7QWNXDP', verificationUrl: 'https://www.microsoft.com/link' }), 600)
+    }
     return new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(true), 3000)
+      const timer = setTimeout(() => resolve(true), isWeb ? 12_000 : 3000)
       stopSignIn = () => {
         clearTimeout(timer)
         resolve(false)
@@ -139,6 +225,94 @@ export function createMockApi(mode: string | null = null): MamailApi {
       status: 'auth-error', lastError: 'Microsoft needs you to sign in again.', lastSyncAt: Date.now() - 26 * 60 * MINUTE
     }, 60)
   }
+
+  const page = (found: MessageSummary[], limit: number, before?: MessageCursor): MessagePage => {
+    const rest = found
+      .sort((a, b) => b.date - a.date || b.id - a.id)
+      .filter((message) => !before || message.date < before.date || (message.date === before.date && message.id < before.id))
+    const shown = rest.slice(0, limit)
+    const last = shown.at(-1)
+    return { messages: shown, next: rest.length > limit && last ? { date: last.date, id: last.id } : null }
+  }
+  const announce = (accountIds: Iterable<number>): void => {
+    countUnread()
+    for (const accountId of new Set(accountIds)) {
+      emit({ type: 'folders-changed', accountId })
+      emit({ type: 'messages-changed', accountId })
+    }
+    emit({ type: 'activity-changed' })
+  }
+  const act = (
+    messageIds: number[], action: MessageAction, actor: ActivityEntry['actor'], at = Date.now()
+  ): { activityId: number | null; changed: number; failed: { messageId: number; error: string }[] } => {
+    const failed: { messageId: number; error: string }[] = []
+    const before: MockActivity['before'] = []
+    const subjects: string[] = []
+    for (const messageId of messageIds) {
+      const message = messages.find((candidate) => candidate.id === messageId)
+      if (!message || (refuses && messageId % 3 === 0)) {
+        failed.push({ messageId, error: 'The mail server refused the change.' })
+        continue
+      }
+      const { id, seen, flagged, folderId, accountId } = message
+      const own = folders.filter((folder) => folder.accountId === accountId)
+      const change: Partial<MessageSummary> =
+        action.kind === 'mark-read' || action.kind === 'mark-unread' ? { seen: action.kind === 'mark-read' }
+        : action.kind === 'star' || action.kind === 'unstar' ? { flagged: action.kind === 'star' }
+        : action.kind === 'move' ? { folderId: action.folderId }
+        : { folderId: (own.find((folder) => folder.role === action.kind) ?? own.find((folder) => folder.role === 'all') ?? own.at(-1))!.id }
+      messages = messages.map((candidate) => (candidate.id === id ? { ...candidate, ...change } : candidate))
+      before.push({ id, seen, flagged, folderId })
+      if (subjects.length < 3) subjects.push(message.subject)
+    }
+    if (before.length === 0) return { activityId: null, changed: 0, failed }
+    const entry: MockActivity = {
+      id: nextId++, at, actor, action: action.kind, count: before.length, subjects, canUndo: true, undone: false, before,
+      target: action.kind === 'move' ? (folders.find((folder) => folder.id === action.folderId)?.name ?? null) : null
+    }
+    activity = [entry, ...activity]
+    return { activityId: entry.id, changed: before.length, failed }
+  }
+  const accountsOf = (messageIds: number[]): number[] =>
+    messages.filter((message) => messageIds.includes(message.id)).map((message) => message.accountId)
+  const setRun = (id: number, change: Partial<AgentRun>): void => {
+    runs = runs.map((item) => (item.id === id ? { ...item, ...change } : item))
+    emit({ type: 'agent-changed' })
+  }
+
+  if (mode !== 'empty') {
+    const hour = 60 * MINUTE
+    const inbox = folders.find((folder) => folder.role === 'inbox')!
+    const receipts = folders.find((folder) => folder.name === 'Receipts')!
+    const pick = (from: number, to: number): number[] =>
+      messages.filter((message) => message.folderId === inbox.id).slice(from, to).map((message) => message.id)
+    const agent = { kind: 'agent', label: 'Organize inbox' } as const
+    act(pick(60, 61), { kind: 'trash' }, { kind: 'agent', label: 'Claude Code on my laptop' }, Date.now() - 27 * hour)
+    activity[0]!.undone = true
+    activity[0]!.canUndo = false
+    act(pick(40, 46), { kind: 'archive' }, agent, Date.now() - 20 * hour)
+    act(pick(30, 32), { kind: 'star' }, agent, Date.now() - 20 * hour)
+    act(pick(50, 51), { kind: 'move', folderId: receipts.id }, agent, Date.now() - 20 * hour)
+    act(pick(12, 15), { kind: 'mark-read' }, { kind: 'user' }, Date.now() - 38 * MINUTE)
+    countUnread()
+    connections = [
+      { id: nextId++, label: 'Claude Code on my laptop', access: 'organize', createdAt: Date.now() - 40 * 24 * hour, lastUsedAt: Date.now() - 27 * hour },
+      { id: nextId++, label: 'Weekly report', access: 'read', createdAt: Date.now() - 3 * 24 * hour, lastUsedAt: null }
+    ]
+    const past = (kind: AgentRunKind, prompt: string, age: number, took: number, change: Partial<AgentRun> = {}): AgentRun => ({
+      id: nextId++, kind, prompt, status: 'done', startedAt: Date.now() - age, finishedAt: Date.now() - age + took * 1000,
+      text: RUN_TEXT[kind], error: null, ...change
+    })
+    runs = [
+      past('briefing', '', 2 * hour, 48),
+      past('organize', '', 20 * hour, 134),
+      past('ask', 'Which invoices are due this month?', 26 * hour, 31),
+      past('briefing', '', 50 * hour, 12, { status: 'failed', text: null, error: 'Claude Code reached its usage limit. Try again later.' }),
+      past('organize', '', 74 * hour, 9, { status: 'cancelled', text: null })
+    ]
+  }
+
+  refuses = mode === 'refuse'
 
   return {
     async discoverSettings(email) {
@@ -228,12 +402,76 @@ export function createMockApi(mode: string | null = null): MamailApi {
             : inboxes.has(message.folderId) &&
               (view.filter === 'all' || (view.filter === 'unread' ? !message.seen : message.flagged))
         )
-        .sort((a, b) => b.date - a.date || b.id - a.id)
-        .filter((message) => !before || message.date < before.date || (message.date === before.date && message.id < before.id))
-      const page = found.slice(0, limit)
-      const last = page.at(-1)
-      return ok({ messages: page, next: found.length > limit && last ? { date: last.date, id: last.id } : null })
+      return ok(page(found, limit, before))
     },
+    async searchMessages({ text, accountId, limit, before }) {
+      await wait(180)
+      if (mode === 'broken') return fail('The local mail database could not be read.')
+      const words = text.toLowerCase().split(/\s+/).filter(Boolean)
+      const hidden = new Set(folders.filter(({ role }) => role === 'trash' || role === 'junk').map((folder) => folder.id))
+      const found = messages.filter((message) => {
+        if (hidden.has(message.folderId) || (accountId !== undefined && message.accountId !== accountId)) return false
+        const haystack = `${message.subject} ${message.fromName} ${message.fromAddress} ${message.snippet}`.toLowerCase()
+        return words.every((word) => haystack.includes(word))
+      })
+      return ok(page(found, limit, before))
+    },
+    async applyAction({ messageIds, action }) {
+      await wait(250)
+      if (mode === 'broken') return fail('The mail server is not reachable.')
+      const result = act(messageIds, action, { kind: 'user' })
+      announce(accountsOf(messageIds))
+      return ok(result)
+    },
+    async undoAction(activityId) {
+      await wait(250)
+      const entry = activity.find((candidate) => candidate.id === activityId)
+      if (!entry?.canUndo) return fail('This change can no longer be undone.')
+      const old = new Map(entry.before.map((item) => [item.id, item]))
+      messages = messages.map((message) => ({ ...message, ...old.get(message.id) }))
+      activity = activity.map((item) => (item === entry ? { ...item, undone: true, canUndo: false } : item))
+      announce(accountsOf([...old.keys()]))
+      return ok({ activityId: null, changed: old.size, failed: [] })
+    },
+    listActivity: async () => ok(activity.slice(0, 100).map(({ before: _before, ...entry }) => entry)),
+    listAgentConnections: async () => ok(connections),
+    async createAgentConnection({ label, access }) {
+      await wait(300)
+      const connection: AgentConnection = { id: nextId++, label, access, createdAt: Date.now(), lastUsedAt: null }
+      connections = [connection, ...connections]
+      emit({ type: 'agent-changed' })
+      return ok({ connection, token: 'mamail_EXAMPLE-token-from-the-mock-0123456789', url: 'http://127.0.0.1:8425/mcp' })
+    },
+    async revokeAgentConnection(connectionId) {
+      await wait(200)
+      connections = connections.filter((connection) => connection.id !== connectionId)
+      emit({ type: 'agent-changed' })
+      return ok(null)
+    },
+    async getAgentStatus() {
+      await wait(200)
+      return mode === 'noagent'
+        ? ok({ installed: false, version: null, problem: 'Claude Code was not found on this computer.' })
+        : ok({ installed: true, version: '2.1.4', problem: null })
+    },
+    async startAgentRun({ kind, prompt }) {
+      await wait(200)
+      if (runs.some((item) => item.status === 'running')) return fail('Another run is still going.')
+      const started: AgentRun = {
+        id: nextId++, kind, prompt, status: 'running', startedAt: Date.now(), finishedAt: null, text: null, error: null
+      }
+      runs = [started, ...runs]
+      emit({ type: 'agent-changed' })
+      runTimer = setTimeout(() => setRun(started.id, { status: 'done', finishedAt: Date.now(), text: RUN_TEXT[kind] }), 8000)
+      return ok(started)
+    },
+    async cancelAgentRun(runId) {
+      clearTimeout(runTimer)
+      await wait(300)
+      setRun(runId, { status: 'cancelled', finishedAt: Date.now() })
+      return ok(null)
+    },
+    listAgentRuns: async () => ok(runs),
     async getMessage(messageId) {
       await wait(80)
       const message = messages.find((candidate) => candidate.id === messageId)

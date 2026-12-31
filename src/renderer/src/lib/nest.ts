@@ -1,138 +1,175 @@
 /**
- * The dithered picture: a mother bird on a nest of letters in front of a pale sun. It is computed
- * instead of stored, so it is sharp at every size, display scale and color theme.
+ * The picture of the first-run screen and the empty reading pane: an hornero (Furnarius rufus, the
+ * national bird of Argentina) on a nest of sticks that is full of letters.
+ *
+ * It is pixel art, and this file is the source. Every character below is one pixel, '.' is empty, and
+ * PALETTE says what the others are, so edit the picture here. Nest.tsx enlarges it by whole numbers.
  */
 
-export interface Dot {
-  /** 0 is dark and 1 is light. null is empty paper. */
-  tone: number | null
-  /** How much of the accent color shows where the paper is empty. */
-  accent: number
+/** Width and height of the picture in pixels. */
+export const SIZE = 78
+
+export interface Paint {
+  /** Undefined is the egg color of the style sheet. */
+  color?: string
+  /** 0 is dark and 1 is light, for when the system allows only its own colors. */
+  tone: 0 | 1
 }
 
-type Point = readonly [x: number, y: number]
-
-interface Letter {
-  center: Point
-  angle: number
-  /** Shade of the paper; letters further back are darker. */
-  tone: number
+export const PALETTE: Record<string, Paint> = {
+  // Feathers from dark to light: back, wing and tail, then throat and belly.
+  d: { color: '#5e2a24', tone: 0 },
+  b: { color: '#8f4326', tone: 0 },
+  r: { color: '#b95c2c', tone: 1 },
+  o: { color: '#dc8038', tone: 1 },
+  t: { color: '#b57f5c', tone: 0 },
+  u: { color: '#dfae7a', tone: 1 },
+  v: { color: '#f3d6a6', tone: 1 },
+  w: { color: '#fff5e0', tone: 1 },
+  // Eye, bill and legs.
+  e: { color: '#1d1119', tone: 0 },
+  W: { color: '#ffffff', tone: 1 },
+  g: { color: '#58444b', tone: 0 },
+  h: { color: '#a98a7a', tone: 1 },
+  l: { color: '#6d4740', tone: 0 },
+  m: { color: '#b98a74', tone: 1 },
+  // Wood: the gaps, brown sticks and weathered gray sticks.
+  1: { color: '#2f1f22', tone: 0 },
+  2: { color: '#54382f', tone: 0 },
+  3: { color: '#80583a', tone: 0 },
+  4: { color: '#ab7d4b', tone: 1 },
+  5: { color: '#d6ae6e', tone: 1 },
+  6: { color: '#4d4341', tone: 0 },
+  7: { color: '#7b6b5c', tone: 0 },
+  8: { color: '#ab9a80', tone: 1 },
+  // Letters: paper, its shaded side, the lines, and the seal, which has the color of the sun.
+  P: { color: '#fffaf0', tone: 1 },
+  Q: { color: '#d3d3e0', tone: 1 },
+  L: { color: '#5f6484', tone: 0 },
+  S: { tone: 0 }
 }
 
-const LETTER_WIDTH = 0.4
-const LETTER_HEIGHT = 0.26
-const BACK: Letter[] = [
-  { center: [-0.44, 0.31], angle: 0.42, tone: 0.62 },
-  { center: [0.5, 0.29], angle: -0.44, tone: 0.55 }
-]
-/** From front to back. */
-const FRONT: Letter[] = [
-  { center: [0.02, 0.62], angle: -0.05, tone: 0.98 },
-  { center: [-0.42, 0.53], angle: 0.2, tone: 0.88 },
-  { center: [0.46, 0.52], angle: -0.22, tone: 0.8 }
-]
-
-export const EYE: Point = [-0.335, -0.375]
-const FEATHERS: [Point, Point][] = [
-  [[0.2, -0.06], [0.5, -0.07]],
-  [[0.12, 0.0], [0.44, -0.02]],
-  [[0.08, 0.06], [0.34, 0.04]]
-]
-const SUN: Point = [0.06, -0.2]
-const SUN_RADIUS = 0.86
-
-const clamp = (value: number): number => Math.max(0, Math.min(1, value))
-
-function segment(x: number, y: number, [ax, ay]: Point, [bx, by]: Point): number {
-  const dx = bx - ax
-  const dy = by - ay
-  const along = clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy))
-  return Math.hypot(x - ax - along * dx, y - ay - along * dy)
+interface Sprite {
+  x: number
+  y: number
+  rows: readonly string[]
 }
 
-/** Approximate distance to an ellipse, negative inside. */
-function ellipse(x: number, y: number, [cx, cy]: Point, rx: number, ry: number, angle: number): number {
-  const cos = Math.cos(angle)
-  const sin = Math.sin(angle)
-  const u = ((x - cx) * cos + (y - cy) * sin) / rx
-  const v = ((y - cy) * cos - (x - cx) * sin) / ry
-  return (Math.hypot(u, v) - 1) * Math.min(rx, ry)
+const BIRD: Sprite = { x: 0, y: 4, rows: [
+  '..........................ddddddd.............................................',
+  '........................ddrrooorrdd...........................................',
+  '.......................drroooorrrrbdd.........................................',
+  '......................drrooorrrrrrrbbd........................................',
+  '.....................drroorrrrrrrrrbbbd.......................................',
+  '.....................drrrrrrrrrrrrrbbbd.......................................',
+  '....................drrreerrrrrrrrrbbbbd......................................',
+  '.................gggdrreWeerrrrrrrrbbbbd......................................',
+  '..............ggggggdrreeeerrrrrrrbbbbbd......................................',
+  '.............ggghhhhdrrreerrrrrrrbbbbbbd......................................',
+  '............gg......wvrrrrrrrrrbbbbbbbbd......................................',
+  '....................wwwvvrrrrrbbbbbbbbd.......................................',
+  '....................vwwwwvvurrbbbbbbbbbd......................................',
+  '....................vwwwwwvvuurrbbbbbbbbd.....................................',
+  '...................uvwwwwwvvuuurrrrbbbbbbd....................................',
+  '...................uvwwwwvvvuuuurrrrrrbbbbd...................................',
+  '..................uvvwwwvvuvuuutrrrrrrrbbbbd..................................',
+  '..................uvvvwvvvuuuuutdrrooorrrbbbd.................................',
+  '..................uvvvvvvuuuuuutdrroooorrrrbbbd...............................',
+  '.................tuvvvvuuuuuuutdroooorrrrrrbbbd...............................',
+  '.................tuvvvvuuuuuuutdrooorrrrrrrrbbbd..............................',
+  '.................tuvvvuuuuuuuutdrrorrrrrrrrrrbbbd.............................',
+  '.................tuuvvuuuuuuuuttdrrrrrbrrrrrrrbbbd............................',
+  '.................tuuvuuuuuuuuuttdbrrrbbrrrrrrrrbbbd...........................',
+  '..................tuuuuuuuuuuuuttdbrrrbbbrrrrbrrrbbbd.........................',
+  '..................tuuuuuuuuuuuuttddbbbddbbrrbbrrrbbbd.........................',
+  '..................ttuuuuuuuuuuuuttddbbbddbbbbdbrrrbbbd........................',
+  '...................tuuuuuuuuuuuuuttddddbbbdbbbddbrrbbrod......................',
+  '...................ttuuuuuuuuuuuuutttddddbbddbbbddbbdrood.....................',
+  '....................ttuuuuuuuuuuuuuutttttddddddbbbddddrooood..................',
+  '.....................ttuuuuuuuuuuuuuttttttttddddddbrrooooo....................',
+  '......................tttuuuuuuuuuuutttttttt.....dbrrrooooo...................',
+  '.......................ttttuuuuuuuuuttttttt.......dbrrrroooood................',
+  '.........................ttttttttttttttt............dbbrrroooood..............',
+  '............................mltttttml.................ddbrrrooood.............',
+  '............................ml.....ml....................ddbrrrood............',
+  '............................ml.....ml.......................ddddd.............',
+  '............................ml.....ml.........................................',
+  '............................ml.....ml.........................................',
+  '..........................mmmmm..mmmmm........................................',
+  '.........................mm.m.m.mm.m.m........................................'
+] }
+
+const NEST: Sprite = { x: 0, y: 31, rows: [
+  '........................LL....................................................',
+  '....................LLLLLL....................................................',
+  '................LLLLPPPLQL..............................LLL...................',
+  '............LLLLPPPPPPLQQL..............................LLPLLLL...............',
+  '........LLLLPPPPPPPPPLPQQL..............................LPLPPPPLLLL...........',
+  '.....LLLPPPPPPPPPPPPLPPQQL..............................LPPLPPPPPPPLLLL.......',
+  '.....LLLPPPPPPPPPPPLPPPQQL..............................LPPPLPPPPPPPPPPLLL....',
+  '.....LPPLLPPPPPPPPLPPPPQQL..............................LPPPPLPPPPPPPPPQLL....',
+  '.....LPPPPLLPPPPPLPPPPPQQL..............................LPPPPLPPPPPPPPLLQL....',
+  '.....LPPPPPPLLSSSPPPPPPQQL4333444444443.................LPPPPPLPPPPPPLPQQL....',
+  '.....LPPPPPPPPSSSPPPPPPQQL333333333333333444444443334444LPPPPPPLPPPPLPPQQL....',
+  '.....LPPPPPPPPSSSPPPPPPQQL888887778888888877788888888777LPPPPPPPSSSLPPPQQL4444',
+  '5555.LPPPPPPPPPPPPPPPPPQQL777777777777777777777777777777LPPPPPPPSSS33344443333',
+  '44445555444PPPPPPPPPQQQQLL666666666666666666666666666666LPPP444444433333332222',
+  '333344444445555555555555777771111111111111111111111114443334333333322222221111',
+  '11113333333444477777777766666555555554445555555544444333333322222221111111....',
+  '...811111177777666666666111114444444444444444444444555555554445111111111555...',
+  '...777888866666111111111111113333333333333333333333444444444444132115555444...',
+  '...666777711111431111111113331111111111111111111111333333333333544454444333...',
+  '...111666677777888811111111111111333311111111111111111111111111444443333111...',
+  '......111166666777788877111111LLP1111LLLLLLL111111111144555444433333111111....',
+  '......111111111666677777788811LPLPPPPPPPPPPPLLLLL155544444433331111111111444..',
+  '.....55511111111111666667777888PPLPPPPPPPPPPPPL55544443333311111111114444333..',
+  '.....44455555411114111116666777PPPLLPPPPPPPPPLQ44433331111111321433343333222..',
+  '.....33344444444555431111111666PPPPPLPPPPPPLLPQ33311111411144444333332222111..',
+  '.....11133333344444555554111111PPPPPPLPPPPLPPPQ11111144334433333222221111.....',
+  '........1111113333344444444555LPPPPPPPSSSLPPPPQQL14443313332222211111888...77.',
+  '.........444111111133333344444LPPPPPPPSSSPPPPPQQL44331122221155118888777.7766.',
+  '.........333444441111111133333LPPPPPPPSSSPPPPPQ443311221115554478777767776611.',
+  '.........222333333884443111111LPPPPPPPPPPPPPP443311111155544433776677766611...',
+  '.........111222223778884314411LQQQQPPPPPPPP443311117444444333116677666111.....',
+  '............111112667778887333LLLLLQQQ3QQ443311QL855444333111177766111........',
+  '..............555111666777777833344L332443311QQ55544333111117766611...........',
+  '..............44455511166667778883332443311755544433111321456611133...........',
+  '..............33344444411116667773224331144444433311553214441133111...........',
+  '..............11133333444441116332113115544433311155443213331111..............',
+  '.................111113333343132216615444333111444443321111111................',
+  '....................11111113332111114433311111133333132144411.................',
+  '....................888811332211333433111643333111113214333...................',
+  '....................777783221131554411431131111455533333222...................',
+  '....................666672117777444333311113333344422222111...................',
+  '....................111161666666333111133331111133311111......................',
+  '........................11113444111333222222111111177.........................',
+  '............................3333222222111111666677777.........................',
+  '............................2222111111..1111111166666.........................',
+  '............................1111................11111.........................'
+] }
+
+/** The closed eye, drawn over the open one. */
+export const BLINK = { x: 23, y: 10, rows: [
+  'rrrr',
+  'rrrr',
+  'errb',
+  'reer'
+] } satisfies Sprite
+
+const at = ({ x, y, rows }: Sprite, column: number, row: number): string => rows[row - y]?.[column - x] ?? '.'
+
+/** The sun sets in three bands of an ordered 2x2 pattern, in pixels of the same size as all others. */
+function isSun(x: number, y: number): boolean {
+  if (Math.hypot(x - 38.5, y - 35) > 33.5) return false
+  const amount = y < 32 ? 4 : y < 38 ? 3 : y < 44 ? 2 : 1
+  return [0, 2, 3, 1][(y & 1) * 2 + (x & 1)]! < amount
 }
 
-/** Distance to a convex polygon given clockwise on screen, negative inside. */
-function polygon(x: number, y: number, points: readonly Point[]): number {
-  let distance = -Infinity
-  points.forEach(([ax, ay], index) => {
-    const [bx, by] = points[(index + 1) % points.length]!
-    const length = Math.hypot(bx - ax, by - ay)
-    distance = Math.max(distance, ((x - ax) * (by - ay) - (y - ay) * (bx - ax)) / length)
-  })
-  return distance
-}
-
-function blend(a: number, b: number, softness: number): number {
-  const mix = clamp(0.5 + (0.5 * (b - a)) / softness)
-  return b + (a - b) * mix - softness * mix * (1 - mix)
-}
-
-function letterTone(x: number, y: number, letter: Letter, line: number): number | null {
-  const dx = x - letter.center[0]
-  const dy = y - letter.center[1]
-  const cos = Math.cos(letter.angle)
-  const sin = Math.sin(letter.angle)
-  const u = dx * cos + dy * sin
-  const v = dy * cos - dx * sin
-  const edge = Math.max(Math.abs(u) - LETTER_WIDTH, Math.abs(v) - LETTER_HEIGHT)
-  if (edge > 0) return null
-  if (edge > -line) return 0
-  const flap = segment(Math.abs(u), v, [LETTER_WIDTH, -LETTER_HEIGHT], [0, 0.05])
-  if (flap < line * 0.55) return 0
-  const underFlap = v > 0.05 - (Math.abs(u) / LETTER_WIDTH) * (LETTER_HEIGHT + 0.05)
-  // A soft shadow below the flap and towards the lower edge.
-  return letter.tone - (underFlap ? 0.1 + 0.5 * clamp(0.16 - flap * 1.6) + 0.35 * clamp(v / LETTER_HEIGHT) ** 2 : 0)
-}
-
-function birdTone(x: number, y: number, line: number, blink: boolean): number | null {
-  const beak = polygon(x, y, [[-0.47, -0.4], [-0.45, -0.26], [-0.635, -0.3]])
-  const tail = polygon(x, y, [[0.34, -0.06], [0.86, -0.36], [0.92, -0.22], [0.42, 0.18]])
-  const body = blend(
-    ellipse(x, y, [0.06, 0.06], 0.46, 0.31, -0.16),
-    ellipse(x, y, [-0.31, -0.33], 0.19, 0.18, 0),
-    0.2
-  )
-  if (body > 0) {
-    if (beak < 0) return beak > -line ? 0 : 0.45
-    if (tail < 0) return tail > -line ? 0 : 0.3 - 0.35 * (x - 0.6)
-    return null
+/** The key into PALETTE for a pixel of the picture, or null where it is empty. */
+export function nestPixel(x: number, y: number, blink = false): string | null {
+  for (const sprite of blink ? [BLINK, BIRD, NEST] : [BIRD, NEST]) {
+    const key = at(sprite, x, y)
+    if (key !== '.') return key
   }
-  if (body > -line) return 0
-
-  const [eyeX, eyeY] = EYE
-  if (blink) {
-    if (Math.abs(x - eyeX) < 0.04 && Math.abs(y - eyeY) < line * 0.6) return 0
-  } else {
-    if (Math.hypot(x - eyeX + 0.012, y - eyeY + 0.012) < 0.011) return 1
-    if (Math.hypot(x - eyeX, y - eyeY) < 0.034) return 0
-  }
-
-  // The wing is round at the shoulder and narrows to a tip above the tail.
-  const wing = segment(x, y, [0.04, 0.01], [0.52, -0.05]) - (0.165 - 0.27 * clamp(x - 0.04))
-  if (wing < 0) {
-    if (wing > -line) return 0
-    const feather = Math.min(...FEATHERS.map(([from, to]) => segment(x, y, from, to)))
-    return feather < line * 0.5 ? 0.02 : clamp(0.5 - 0.5 * (x - 0.1) - 0.35 * y)
-  }
-  // Light falls from the upper left, and the breast is pale.
-  return clamp(0.8 - 0.42 * (x + 0.25) - 0.55 * Math.max(0, y + 0.02) + 0.9 * Math.min(0, body + 0.1))
-}
-
-/** The picture at a point; x and y run from about -1 to 1 and `line` is the width of an outline. */
-export function nestDot(x: number, y: number, line: number, blink = false): Dot {
-  let tone: number | null = null
-  for (const letter of FRONT) tone ??= letterTone(x, y, letter, line)
-  tone ??= birdTone(x, y, line, blink)
-  for (const letter of BACK) tone ??= letterTone(x, y, letter, line)
-  if (tone !== null) return { tone, accent: 0 }
-  const distance = Math.hypot(x - SUN[0], y - SUN[1])
-  return { tone: null, accent: distance < SUN_RADIUS ? clamp(0.95 - 0.62 * (y - SUN[1] + SUN_RADIUS)) : 0 }
+  return isSun(x, y) ? 'S' : null
 }

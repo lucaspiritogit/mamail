@@ -1,59 +1,52 @@
 import { useEffect, useRef } from 'react'
-import { dotPixels, isDotSet } from '../lib/dither'
-import { EYE, nestDot } from '../lib/nest'
-
-type Rgba = readonly [number, number, number, number]
+import { BLINK, nestPixel, PALETTE, SIZE } from '../lib/nest'
 
 const BLINK_EVERY = 5200
 const BLINK_FOR = 160
+/** The largest size of a pixel of the picture, in CSS pixels. */
+const MAX_PIXEL = 8
 
-/** The dithered bird on her nest of letters. Decoration only: it says nothing the text does not say. */
+/** The hornero on its nest full of letters. Decoration only: it says nothing the text does not say. */
 export function Nest({ className = '' }: { className?: string }) {
   const ref = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
     const canvas = ref.current!
-    const context = typeof ResizeObserver === 'undefined' ? null : canvas.getContext('2d', { willReadFrequently: true })
+    const context = typeof ResizeObserver === 'undefined' ? null : canvas.getContext('2d')
     if (!context) return
-    let cell = 2
     let timer = 0
 
-    /** Draws everything, or only the part around the eye. */
+    /** Draws everything, or only the eye. */
     const draw = (blink: boolean, eyeOnly = false): void => {
-      const columns = Math.floor(canvas.width / cell)
-      const rows = Math.floor(canvas.height / cell)
-      if (columns < 8 || rows < 8) return
-      const unit = Math.min(columns / 2.02, rows / 2.06)
-      const centerX = Math.round(columns / 2)
-      const centerY = Math.round(rows * 0.5 + unit * 0.07)
-      const line = Math.max(1.5 / unit, 0.011)
+      // Every pixel of the picture covers the same whole number of device pixels.
+      const fit = Math.floor(Math.min(canvas.width, canvas.height) / SIZE)
+      const pixel = Math.min(fit, Math.round(MAX_PIXEL * devicePixelRatio))
+      if (pixel < 1) return
+      const left = Math.floor((canvas.width - SIZE * pixel) / 2)
+      const top = Math.floor((canvas.height - SIZE * pixel) / 2)
 
       const style = getComputedStyle(canvas)
-      const ink = readColor(context, style.color)
-      const accent = readColor(context, style.getPropertyValue('--egg'))
-      // Dots are dark on light paper and light on dark paper, so that the bird never turns into a negative.
-      const inkIsLight = ink[0] + ink[1] + ink[2] > 384
+      const egg = style.getPropertyValue('--egg')
+      const forced = matchMedia('(forced-colors: active)').matches
+      const [red = 0, green = 0, blue = 0] = (style.color.match(/[\d.]+/g) ?? []).map(Number)
+      const inkIsLight = red + green + blue > 384
 
-      const reach = eyeOnly ? Math.ceil(unit * 0.07) : 0
-      const left = eyeOnly ? Math.floor(centerX + EYE[0] * unit) - reach : 0
-      const top = eyeOnly ? Math.floor(centerY + EYE[1] * unit) - reach : 0
-      const right = eyeOnly ? left + 2 * reach : columns
-      const bottom = eyeOnly ? top + 2 * reach : rows
-      const image = context.createImageData((right - left) * cell, (bottom - top) * cell)
-      const pixels = image.data
-      for (let row = top; row < bottom; row++) {
-        for (let column = left; column < right; column++) {
-          const dot = nestDot((column - centerX) / unit, (row - centerY) / unit, line, blink)
-          let color: Rgba | null = null
-          if (dot.tone === null) color = isDotSet(column, row, dot.accent) ? accent : null
-          else if (isDotSet(column, row, inkIsLight ? dot.tone : 1 - dot.tone)) color = ink
-          if (!color) continue
-          for (let y = 0; y < cell; y++) {
-            let index = (((row - top) * cell + y) * image.width + (column - left) * cell) * 4
-            for (let x = 0; x < cell; x++, index += 4) pixels.set(color, index)
+      const area = eyeOnly ? { x: BLINK.x, y: BLINK.y, width: BLINK.rows[0]!.length, height: BLINK.rows.length } : { x: 0, y: 0, width: SIZE, height: SIZE }
+      context.clearRect(left + area.x * pixel, top + area.y * pixel, area.width * pixel, area.height * pixel)
+      for (let y = area.y; y < area.y + area.height; y++) {
+        for (let x = area.x; x < area.x + area.width; x++) {
+          const key = nestPixel(x, y, blink)
+          if (!key) continue
+          const { color = egg, tone } = PALETTE[key]!
+          if (forced && color !== egg) {
+            // Only ink and paper are left, so that the picture keeps the contrast the user chose.
+            if ((tone === 1) !== inkIsLight) continue
+            context.fillStyle = style.color
+          } else {
+            context.fillStyle = color
           }
+          context.fillRect(left + x * pixel, top + y * pixel, pixel, pixel)
         }
       }
-      context.putImageData(image, left * cell, top * cell)
     }
 
     const calm = matchMedia('(prefers-reduced-motion: reduce)')
@@ -76,7 +69,6 @@ export function Nest({ className = '' }: { className?: string }) {
     // The size in device pixels comes from the browser, because rounding it here can be off by one.
     const observer = new ResizeObserver(([entry]) => {
       const size = entry!.devicePixelContentBoxSize[0]!
-      cell = dotPixels(devicePixelRatio)
       canvas.width = size.inlineSize
       canvas.height = size.blockSize
       redraw()
@@ -97,12 +89,4 @@ export function Nest({ className = '' }: { className?: string }) {
     }
   }, [])
   return <canvas ref={ref} className={`nest ${className}`} aria-hidden="true" />
-}
-
-function readColor(context: CanvasRenderingContext2D, color: string): Rgba {
-  context.fillStyle = color
-  context.fillRect(0, 0, 1, 1)
-  const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data
-  context.clearRect(0, 0, 1, 1)
-  return [red!, green!, blue!, alpha!]
 }
