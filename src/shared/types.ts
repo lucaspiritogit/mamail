@@ -30,6 +30,12 @@ export interface Account {
   label: string
   provider: ProviderId
   signIn: SignInMethod
+  /** The name that recipients see next to the address. May be empty. */
+  senderName: string
+  /** 'sign-in-again': Microsoft has not allowed Mamail to send yet. 'no-server': the SMTP server is not known. */
+  sending: 'ready' | 'sign-in-again' | 'no-server'
+  /** The server for sending. Always null for Microsoft accounts, which need no choice. */
+  smtp: ServerSettings | null
   /** CSS hex color used to mark this account's messages. */
   color: string
   status: AccountStatus
@@ -112,7 +118,7 @@ export interface ServerSettings {
 export interface DiscoveredSettings {
   provider: ProviderId
   imap: ServerSettings | null
-  /** Unused until sending is added; stored with the account. */
+  /** For sending; stored with the account. */
   smtp: ServerSettings | null
   signIn: SignInMethod
   /** False when Mamail cannot sign in to this provider, or Microsoft sign-in is not set up. */
@@ -255,6 +261,76 @@ export interface AgentRun {
   error: string | null
 }
 
+export type ComposeKind = 'new' | 'reply' | 'reply-all' | 'forward'
+
+export type CreateDraftInput =
+  | { kind: 'new'; accountId: number }
+  /** The account, recipients, subject and quoted text follow from the message. 'forward' also takes its attachments along. */
+  | { kind: 'reply' | 'reply-all' | 'forward'; messageId: number }
+
+export interface DraftAttachment {
+  id: number
+  filename: string
+  mimeType: string
+  size: number
+}
+
+/** Drafts are kept by Mamail only, not on the mail server. Text only: Mamail does not write HTML mail. */
+export interface Draft {
+  id: number
+  accountId: number
+  kind: ComposeKind
+  /** As typed, separated by commas or semicolons, and possibly unfinished. Checked when sending. */
+  to: string
+  cc: string
+  bcc: string
+  subject: string
+  text: string
+  attachments: DraftAttachment[]
+  updatedAt: number
+  /**
+   * 'queued' waits for sendAt and can still be cancelled. 'sending' cannot.
+   * 'unconfirmed': the connection broke at the end, so the mail may or may not have been sent. Never sent again by itself.
+   */
+  status: 'editing' | 'queued' | 'sending' | 'unconfirmed'
+  sendAt: number | null
+  /** Why the last attempt to send failed. */
+  error: string | null
+}
+
+export interface SaveDraftInput {
+  id: number
+  accountId: number
+  to: string
+  cc: string
+  bcc: string
+  subject: string
+  text: string
+}
+
+export interface AddDraftAttachmentInput {
+  draftId: number
+  filename: string
+  mimeType: string
+  /** Base64. All attachments of a draft together may have MAX_ATTACHMENT_BYTES before encoding. */
+  data: string
+}
+
+export interface RemoveDraftAttachmentInput {
+  draftId: number
+  attachmentId: number
+}
+
+/** Common mail servers refuse messages over 25 MB, and base64 adds a third. */
+export const MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024
+
+export interface UpdateSendingInput {
+  accountId: number
+  senderName: string
+  /** Checked with the login of the account before it is saved. Must be null for Microsoft accounts. */
+  smtp: ServerSettings | null
+}
+
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string }
 
 export type MailEvent =
@@ -262,6 +338,9 @@ export type MailEvent =
   | { type: 'folders-changed'; accountId: number }
   | { type: 'messages-changed'; accountId: number }
   | { type: 'activity-changed' }
+  | { type: 'drafts-changed' }
+  /** The mail was accepted for delivery. warning: what went wrong afterwards, such as saving the copy in Sent. */
+  | { type: 'mail-sent'; draftId: number; accountId: number; subject: string; warning: string | null }
   | { type: 'agent-changed' }
   /** Only where the browser cannot come back to Mamail by itself (web client): show the code and the link. */
   | { type: 'microsoft-code'; userCode: string; verificationUrl: string }
@@ -296,6 +375,22 @@ export interface MamailApi {
   listActivity(): Promise<Result<ActivityEntry[]>>
   /** Newest first, across all folders except trash and junk. */
   searchMessages(input: SearchInput): Promise<Result<MessagePage>>
+  /** Newest first. */
+  listDrafts(): Promise<Result<Draft[]>>
+  createDraft(input: CreateDraftInput): Promise<Result<Draft>>
+  /** Only while the draft is not queued or being sent. */
+  saveDraft(input: SaveDraftInput): Promise<Result<Draft>>
+  addDraftAttachment(input: AddDraftAttachmentInput): Promise<Result<Draft>>
+  removeDraftAttachment(input: RemoveDraftAttachmentInput): Promise<Result<Draft>>
+  /** Deletes it for good. Not while it is being sent. */
+  discardDraft(draftId: number): Promise<Result<null>>
+  /** Checks the saved draft and queues it for a few seconds. Follow it with 'drafts-changed' and 'mail-sent'. */
+  sendDraft(draftId: number): Promise<Result<Draft>>
+  /** Back to editing. Fails when it is too late. */
+  cancelSend(draftId: number): Promise<Result<Draft>>
+  /** At most 8 people from earlier mail whose name or address matches, the most likely first. */
+  suggestRecipients(text: string): Promise<Result<EmailAddress[]>>
+  updateSending(input: UpdateSendingInput): Promise<Result<Account>>
   listAgentConnections(): Promise<Result<AgentConnection[]>>
   createAgentConnection(input: CreateAgentConnectionInput): Promise<Result<NewAgentConnection>>
   revokeAgentConnection(connectionId: number): Promise<Result<null>>
@@ -318,7 +413,9 @@ export type ApiMethod = Exclude<keyof MamailApi, 'onEvent'>
 export const API_METHODS = [
   'discoverSettings', 'addAccount', 'signInWithMicrosoft', 'confirmMicrosoftSignIn', 'cancelMicrosoftSignIn',
   'signInAgain', 'updatePassword', 'removeAccount', 'listAccounts', 'listFolders', 'listMessages', 'getMessage',
-  'syncNow', 'applyAction', 'undoAction', 'listActivity', 'searchMessages', 'listAgentConnections',
+  'syncNow', 'applyAction', 'undoAction', 'listActivity', 'searchMessages', 'listDrafts', 'createDraft',
+  'saveDraft', 'addDraftAttachment', 'removeDraftAttachment', 'discardDraft', 'sendDraft', 'cancelSend',
+  'suggestRecipients', 'updateSending', 'listAgentConnections',
   'createAgentConnection', 'revokeAgentConnection', 'getAgentStatus', 'startAgentRun', 'cancelAgentRun',
   'listAgentRuns', 'openExternal'
 ] as const satisfies readonly ApiMethod[]
