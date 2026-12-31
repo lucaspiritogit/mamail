@@ -3,8 +3,8 @@ import {
 } from 'react'
 import type { SessionState, WebSession } from '../lib/httpApi'
 import { plainError, settle } from '../lib/result'
+import { Hornero } from './Hornero'
 import { Spinner } from './Marks'
-import { Nest } from './Nest'
 import { Wordmark } from './Wordmark'
 
 export const MIN_PASSWORD = 12
@@ -108,7 +108,7 @@ function Cover({ locked, children }: { locked: boolean; children: ReactNode }) {
   const content = (
     <div className="welcome gate">
       <div className="welcome-text">{children}</div>
-      <Nest />
+      <Hornero />
     </div>
   )
   return locked ? (

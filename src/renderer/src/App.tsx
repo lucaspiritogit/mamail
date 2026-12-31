@@ -7,7 +7,7 @@ import { AgentPage } from './components/agent/AgentPage'
 import { Glyph, Spinner } from './components/Marks'
 import { MessageList, type SelectMode } from './components/MessageList'
 import { MoveDialog } from './components/MoveDialog'
-import { Nest } from './components/Nest'
+import { Hornero } from './components/Hornero'
 import { ReadingPane } from './components/ReadingPane'
 import { ReconnectDialog, reconnectLabel } from './components/ReconnectDialog'
 import { RemoveAccountDialog } from './components/RemoveAccountDialog'
@@ -360,7 +360,7 @@ export function App() {
           )}
           {logOutError && <p className="form-error" role="alert">{logOutError}</p>}
         </div>
-        <Nest />
+        <Hornero />
         {addDialog}
       </main>
     )

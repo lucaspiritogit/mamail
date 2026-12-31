@@ -83,5 +83,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architect
 
 ## License
 
-[AGPL-3.0-only](LICENSE). The bundled fonts, Inter and OpenMono, use the SIL Open Font License 1.1; their licenses
+[AGPL-3.0-only](LICENSE). The hornero is made from a [photo by Dario Sanches](https://commons.wikimedia.org/wiki/File:Furnarius_rufus-4.jpg)
+and is under [CC BY-SA 2.0](src/renderer/src/assets/hornero/LICENSE.txt), also in the screenshots. The bundled fonts, Inter and OpenMono, use the SIL Open Font License 1.1; their licenses
 are in [src/renderer/src/assets/fonts](src/renderer/src/assets/fonts).

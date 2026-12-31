@@ -6,8 +6,8 @@ import { linkify, splitUrl } from '../lib/links'
 import { plainError } from '../lib/result'
 import { sanitizeEmailHtml } from '../lib/sanitize'
 import { EmailFrame } from './EmailFrame'
+import { Hornero } from './Hornero'
 import { ClipIcon, Spinner } from './Marks'
-import { Nest } from './Nest'
 import { SafeLink } from './SafeLink'
 
 interface ReadingPaneProps {
@@ -24,7 +24,7 @@ export function ReadingPane({ detail, toolbar, accounts, onShowShortcuts }: Read
       {detail.status !== 'none' && toolbar}
       {detail.status === 'none' && (
         <div className="empty resting">
-          <Nest />
+          <Hornero />
           <p>Select a message to read it</p>
           <p className="keys">
             <kbd>j</kbd> next <kbd>k</kbd> previous

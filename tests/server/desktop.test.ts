@@ -23,7 +23,8 @@ describe('MCP only', () => {
     expect((await post('/mcp', { origin: `http://127.0.0.1:${port}` })).status).toBe(200)
     expect((await post('/mcp', { origin: 'https://evil.test' })).status).toBe(403)
     expect((await post('/mcp', { host: `evil.test:${port}` })).status).toBe(403)
-    expect((await post('/mcp', {}, 'x'.repeat(2 * 1024 * 1024))).status).toBe(413)
+    // Only announced: the server hangs up without reading it, which can cut off a client that is still sending.
+    expect((await post('/mcp', { 'content-length': String(2 * 1024 * 1024) }, '')).status).toBe(413)
     expect(mcp).toHaveBeenCalledTimes(2)
     for (const path of ['/', '/index.html', '/healthz', '/api/session', '/api/events']) {
       expect((await ask(port, path)).status).toBe(404)
